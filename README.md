@@ -27,6 +27,11 @@
 
 > 지름막은 소비를 막는 앱이 아닙니다. 한 번 더 생각하게 해주는 앱입니다.
 
+## 📚 Project Documents
+
+- [AI Agent 기획서](https://kyeongrak.notion.site/AI-Agent-430bf8f41a738013a34bdf0e171f74c0)
+- [WBS](https://docs.google.com/spreadsheets/d/1AGBeY6UmzHrn13ysoqhULIgsagOlJ_rVsjoep-8LyuY/edit?gid=202856084#gid=202856084)
+
 ## 🌱 Project Status
 
 프로젝트 기획과 개발 환경을 구성하는 초기 단계입니다. AI 에이전트의 역할과 구조, 앱과의 연동 방식은 기획과 개발을 진행하며 구체화할 예정입니다.
