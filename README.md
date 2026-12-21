@@ -80,7 +80,9 @@ jireummak-backend/
 │   │   └── maintenance.py         # 보류 항목과 AI 처리 기한 만료 정리
 │   └── maintenance.py             # 기존 배치 실행 명령의 진입점
 ├── tests/                         # 단위·에뮬레이터 통합 테스트
+├── deploy/                        # 개발용 Cloud Run 배포 스크립트
 ├── .env.example                   # 환경 변수 예시
+├── .gcloudignore                  # Cloud Build에 업로드할 파일 범위
 ├── Dockerfile                     # 컨테이너 설정
 ├── pyproject.toml                 # 의존성 및 개발 도구 설정
 └── uv.lock                        # 의존성 잠금 파일
@@ -192,6 +194,62 @@ Invoke-RestMethod http://127.0.0.1:8000/v1/agent/advice -Method Post `
 - Firestore에서 `aiCoaching`, `aiFeedback`, `usage`, `aiOperations` 그룹의 `retentionExpiresAt` TTL을 설정합니다. 코칭·피드백 보관 정책은 90일이고 사용량은 기간 종료 후 13개월입니다. 코드가 타임스탬프를 기록하므로 자동 삭제는 Firestore의 TTL 설정이 필요합니다.
 - Cloud Run Job 명령은 `python -m app.jobs.maintenance`입니다. 기존 `python -m app.maintenance`도 같은 작업을 실행합니다. 인덱스를 적용한 뒤 Cloud Scheduler에서 15분 간격으로 실행하도록 구성합니다. Job은 만료 보류 항목과 기한이 지난 AI lease를 각 실행 최대 500건 처리합니다. 기존 데이터의 만료는 API가 `createdAt + 72시간`으로 판단합니다.
 - 답변 JSON Schema는 `Advice.model_json_schema()`와 Swagger에서 확인할 수 있습니다. 구조나 제한을 바꾸면 저장소의 `SCHEMA_VERSION`도 갱신합니다. 운영 로그에는 질문이나 답변 원문을 남기지 않습니다.
+
+## 개발용 Cloud Run 배포
+
+운영 앱 데이터와 분리된 **개발용 Firebase 프로젝트**에 현재 백엔드를 배포하고, 클라우드에서 인증과 코칭 저장을 확인합니다. 기존 운영 프로젝트 ID `jireummak`과 에뮬레이터 프로젝트 ID는 개발 배포 스크립트에서 거절합니다.
+
+### 최초 준비
+
+1. 개발 프로젝트에 Firebase Authentication과 기본 Cloud Firestore 데이터베이스를 준비합니다. 테스트 계정과 보류 항목도 이 프로젝트에 만듭니다.
+2. Google Cloud CLI에서 `gcloud auth login`을 실행합니다. 개발 프로젝트에 결제 연결 및 Cloud Run·Cloud Build·Artifact Registry 설정이 필요합니다. [소스 배포 준비](https://docs.cloud.google.com/run/docs/deploying-source-code)
+3. 개발 프로젝트에 실행 서비스 계정 `jireummak-ai-dev`를 만들고, Firestore 읽기·쓰기에 필요한 `roles/datastore.user`를 부여합니다. 배포자는 해당 계정을 사용할 권한이, 테스트 호출자는 Cloud Run Invoker 권한이 필요합니다. [Cloud Run 실행 계정](https://docs.cloud.google.com/run/docs/securing/service-identity) · [Firestore IAM](https://docs.cloud.google.com/firestore/native/docs/security/iam)
+
+서울 리전의 개발용 Firestore 규칙·인덱스와 API 테스트용 이메일/비밀번호 로그인을 구성하려면 `jireummak-mobile` 폴더에서 아래 명령을 실행합니다.
+
+```powershell
+firebase deploy --only firestore,auth --config firebase.dev.json --project jireummak-ai-dev
+```
+
+### 배포와 업데이트
+
+백엔드 폴더에서 실행합니다. `-WhatIf`로 프로젝트·리전·서비스 이름을 먼저 확인할 수 있습니다.
+
+```powershell
+$devProjectId = '실제-개발-프로젝트-ID'
+.\deploy\cloud-run-dev.ps1 -ProjectId $devProjectId -WhatIf
+.\deploy\cloud-run-dev.ps1 -ProjectId $devProjectId
+```
+
+기본 리전은 서울(`asia-northeast3`)이며 다른 리전을 선택할 때는 `-Region`을 전달합니다. 서비스 호출에는 IAM 인증을 사용하며 개발 인스턴스는 0~2개로 설정합니다. Cloud Build가 저장소의 Dockerfile로 이미지를 빌드하므로 로컬 Docker 엔진을 켤 필요가 없습니다. `gcloud meta list-files-for-upload`로 `.gcloudignore`가 적용된 업로드 목록을 확인할 수 있습니다. 코드가 바뀌면 같은 배포 명령을 다시 실행합니다. [Cloud Run 리전](https://docs.cloud.google.com/run/docs/locations) · [소스 업로드 제외 규칙](https://docs.cloud.google.com/sdk/gcloud/reference/topic/gcloudignore)
+
+### 클라우드 Firestore 저장 확인
+
+개발 계정으로 로그인해 받은 Firebase ID Token을 `$firebaseIdToken`에 준비합니다. 그 계정의 `users/{uid}/wishItems/wish-001` 문서에 상품명 `name`, `status: waiting`, 미래 시각의 `expiresAt`(Timestamp)을 넣습니다.
+
+```powershell
+$serviceUrl = gcloud run services describe jireummak-ai-dev --project=$devProjectId `
+    --region=asia-northeast3 --format="value(status.url)"
+$runIdToken = gcloud auth print-identity-token
+$runHeaders = @{ 'X-Serverless-Authorization' = "Bearer $runIdToken" }
+Invoke-RestMethod "$serviceUrl/health" -Headers $runHeaders
+
+$headers = @{
+    'X-Serverless-Authorization' = "Bearer $runIdToken"
+    Authorization = "Bearer $firebaseIdToken"
+    'X-Request-Id' = [guid]::NewGuid().ToString()
+}
+Invoke-RestMethod "$serviceUrl/v1/agent/consent" -Method Patch -Headers $headers `
+    -ContentType 'application/json' -Body '{"status":"granted","policyVersion":"1.0"}'
+
+$headers['X-Request-Id'] = [guid]::NewGuid().ToString()
+$advice = Invoke-RestMethod "$serviceUrl/v1/agent/advice" -Method Post -Headers $headers `
+    -ContentType 'application/json' `
+    -Body '{"adviceType":"coaching","wishItemId":"wish-001","userMessage":"Do I need it now?"}'
+$advice | Select-Object adviceId, status, provider, usageCharged
+```
+
+Cloud Run은 `X-Serverless-Authorization`으로 호출자를 검증하고, 백엔드는 `Authorization`의 Firebase ID Token으로 앱 사용자를 확인합니다. AI 제공자 키를 설정하지 않은 첫 배포의 정상 응답은 `status: completed`, `provider: rule`입니다. 개발용 Firebase 콘솔에서 `users/{uid}/aiCoaching/{adviceId}`를 열어 `advice` 필드가 있는지 확인합니다. [Cloud Run 개발자 인증](https://docs.cloud.google.com/run/docs/authenticating/developers) · [헤더 구성](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
 
 ## 🧪 Quality Checks
 
