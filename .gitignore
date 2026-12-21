@@ -1,7 +1,91 @@
-.venv/
+# 지름막 FastAPI 백엔드
+# 개발 환경에서 다시 만들 수 있는 파일과 로컬에만 필요한 값을 제외합니다.
+# 의존성 재현에 필요한 uv.lock과 환경 변수 템플릿 .env.example은 커밋합니다.
+
+# ── 환경 변수 및 인증 정보 ──────────────────────────────
+# 실제 API 키와 환경별 설정을 담는 dotenv 파일은 제외합니다.
+# 예제 파일에는 변수 이름과 공개 가능한 기본값만 넣습니다.
 .env
+.env.*
+!.env.example
+!.env.*.example
+.envrc.local
+
+# Firebase Admin에서 내려받은 서비스 계정 JSON과 로컬 비밀 저장 폴더입니다.
+*firebase-adminsdk*.json
+service-account*.json
+/secrets/
+/.secrets/
+
+# 개인 키와 인증서가 함께 들어갈 수 있는 파일입니다.
+*.key
+*.pem
+*.p12
+*.pfx
+
+# ── Python 실행 환경 ────────────────────────────────────
+# uv와 venv가 설치한 패키지는 OS와 Python 버전에 따라 달라집니다.
+# 새 환경에서는 pyproject.toml과 uv.lock을 사용해 다시 설치합니다.
+/.venv/
+/venv/
+/.direnv/
+
+# Python이 모듈을 불러오거나 컴파일할 때 만드는 캐시와 바이너리입니다.
 __pycache__/
 *.py[cod]
+
+# ── 테스트·정적 분석 ────────────────────────────────────
+# pytest, Ruff, 타입 검사 도구가 이전 실행 결과를 빠르게 재사용하는 캐시입니다.
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.pytype/
+
+# 커버리지와 여러 Python 환경에서의 테스트 실행으로 만들어지는 결과물입니다.
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+
+# ── 패키징·빌드 ─────────────────────────────────────────
+# uv build와 패키지 설치 과정에서 만들어지는 wheel, sdist, 메타데이터입니다.
+/build/
+/dist/
+/.eggs/
+*.egg-info/
+
+# ── 로컬 서버·테스트 데이터 ──────────────────────────────
+# Uvicorn·Firebase 에뮬레이터 로그와 개발 서버의 실행 상태 파일입니다.
+*.log
+*.pid
+*.sock
+/.firebase/
+/firebase-export/
+/.cache/
+/tmp/
+
+# 저장소 루트에 생성되는 로컬 SQLite DB와 저널·WAL 파일입니다.
+# tests/ 아래에서 사용하는 DB 픽스처는 이 규칙의 영향을 받지 않습니다.
+/*.db
+/*.db-*
+/*.sqlite
+/*.sqlite-*
+/*.sqlite3
+/*.sqlite3-*
+
+# ── 편집기·운영체제 ──────────────────────────────────────
+# 개인 IDE 설정은 제외하고, 팀 공용 VS Code 확장 추천 목록은 공유할 수 있게 둡니다.
+/.idea/
+*.iml
+/.vscode/*
+!/.vscode/extensions.json
+
+# 편집기 임시 저장 파일과 macOS·Windows의 파일 탐색기 메타데이터입니다.
+*.swp
+*.swo
+*~
 .DS_Store
+Thumbs.db
+Desktop.ini
