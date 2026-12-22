@@ -57,8 +57,15 @@ def current_user(
         raise invalid
     try:
         # 인증은 Firebase SDK에 맡기고, 클라이언트 본문의 UID는 권한에 사용하지 않는다.
-        return auth.verify_id_token(credentials.credentials, app=firebase_app())["uid"]
-    except (auth.InvalidIdTokenError, auth.ExpiredIdTokenError, ValueError) as error:
+        return auth.verify_id_token(
+            credentials.credentials, app=firebase_app(), check_revoked=True
+        )["uid"]
+    except (
+        auth.InvalidIdTokenError,
+        auth.UserDisabledError,
+        auth.UserNotFoundError,
+        ValueError,
+    ) as error:
         raise invalid from error
     except (FirebaseError, GoogleAuthError) as error:
         raise ApiError(

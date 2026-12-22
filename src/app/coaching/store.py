@@ -8,13 +8,21 @@ from hashlib import sha256
 from uuid import uuid4
 
 from firebase_admin import firestore
-from google.api_core.exceptions import GoogleAPIError
+from google.api_core.exceptions import Aborted, GoogleAPIError
 from google.auth.exceptions import GoogleAuthError
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.coaching import usage
-from app.coaching.agents.guardrails import allowed_input, mask_private
-from app.coaching.contracts import SCHEMA_VERSION, AdviceRequest, AdviceResponse, ConsentRequest
+from app.coaching.context import active_context
+from app.coaching.context import expiry as expiry
+from app.coaching.contracts import (
+    SCHEMA_VERSION,
+    AdviceRequest,
+    AdviceResponse,
+    ConsentRequest,
+    FeedbackRequest,
+    FeedbackResponse,
+)
 from app.core.config import get_settings
 from app.core.errors import ApiError, consent_required
 from app.infrastructure.firebase import firestore_client
@@ -31,39 +39,11 @@ class Claim:
     context: dict
 
 
-def expiry(data: dict) -> datetime | None:
-    if "expiresAt" in data:
-        return data["expiresAt"] if isinstance(data["expiresAt"], datetime) else None
-    # 이전 Flutter 버전에는 expiresAt이 없다. 그 버전의 72시간 계산을 그대로 적용한다.
-    created = data.get("createdAt")
-    return created + timedelta(hours=72) if isinstance(created, datetime) else None
-
-
-def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
-    wish = user.collection("wishItems").document(request.wishItemId)
-    item = wish.get(transaction=tx, timeout=3).to_dict()
-    if item is None:
-        raise ApiError(404, "WISH_ITEM_NOT_FOUND", "구매 항목을 찾을 수 없습니다.")
-    ends = expiry(item)
-    if item.get("status") != "waiting" or ends is None or ends <= now:
-        raise ApiError(409, "WISH_ITEM_NOT_ACTIVE", "보류 중인 항목에서 코칭을 요청해 주세요.")
-    # 외부 제공자에게 UID, 문서 ID, 구매 기록 전체, 인증 정보는 전달하지 않는다.
-    context = {"userMessage": mask_private(request.userMessage or "")}
-    for key, limit in (("name", 120), ("category", 100), ("reason", 1000)):
-        if isinstance(item.get(key), str):
-            value = item[key][:limit]
-            if not allowed_input(value):
-                raise ApiError(422, "GUARDRAIL_BLOCKED", "구매를 고민하는 내용만 입력해 주세요.")
-            context[key] = mask_private(value)
-    if type(item.get("price")) in (int, float) and 0 <= item["price"] <= 10**12:
-        context["price"] = item["price"]
-    return context
-
-
 def has_consent(data: dict) -> bool:
     consent = data.get("aiConsent") or {}
     return (
-        consent.get("status") == "granted"
+        not data.get("deletionPending", False)
+        and consent.get("status") == "granted"
         and consent.get("policyVersion") == get_settings().ai_policy_version
     )
 
@@ -88,7 +68,18 @@ class CoachingStore:
         self.operations = self.user.collection("aiOperations")
 
     def transaction(self, fn, *args):
-        return firestore.transactional(fn)(self.db.transaction(max_attempts=3), *args)
+        try:
+            return firestore.transactional(fn)(self.db.transaction(max_attempts=3), *args)
+        except ValueError as error:
+            # SDK는 충돌 재시도 소진을 ValueError로 감싼다. 입력·코드 오류는 그대로 전달한다.
+            if not isinstance(error.__cause__, Aborted):
+                raise
+            raise ApiError(
+                503,
+                "STORAGE_UNAVAILABLE",
+                "저장소가 혼잡합니다. 다시 시도해 주세요.",
+                retryable=True,
+            ) from error
 
     def claim(self, request_id: str, request: AdviceRequest) -> Claim | AdviceResponse:
         ref = self.coaching.document(request_id)
@@ -271,6 +262,7 @@ class CoachingStore:
                     "usageCharged": charged,
                     "tokenInput": result.token_input,
                     "tokenOutput": result.token_output,
+                    "providerCalls": result.provider_calls,
                     "completedAt": now,
                     "usagePeriods": [],
                     "leaseExpiresAt": firestore.DELETE_FIELD,
@@ -310,6 +302,13 @@ class CoachingStore:
         def save(tx):
             old_op = op.get(transaction=tx, timeout=3).to_dict()
             account = self.user.get(transaction=tx, timeout=3).to_dict() or {}
+            deletion = (
+                self.db.collection("accountDeletionJobs")
+                .document(self.user.id)
+                .get(transaction=tx, timeout=3)
+            )
+            if account.get("deletionPending") or deletion.exists:
+                raise ApiError(403, "FORBIDDEN", "탈퇴 처리 중인 계정입니다.")
             if old_op:
                 if old_op["input"] != body.model_dump():
                     raise ApiError(
@@ -345,6 +344,91 @@ class CoachingStore:
                 self.remove(snapshot.id, cutoff=cutoff, revoke=True)
         return result
 
+    def save_feedback(self, request_id: str, body: FeedbackRequest) -> FeedbackResponse:
+        advice_id = str(body.adviceId)
+        advice_ref = self.coaching.document(advice_id)
+        feedback_ref = self.feedback.document(advice_id)
+        request_ref = self.operations.document(f"feedback-{request_id}")
+        # 필드를 JSON 배열로 구분해 서로 다른 조합이 같은 입력으로 합쳐지지 않게 한다.
+        payload = (self.user.id, advice_id, body.rating, body.comment)
+        digest = sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+        def save(tx):
+            account = self.user.get(transaction=tx, timeout=3).to_dict() or {}
+            if not has_consent(account):
+                raise consent_required()
+            request_snapshot = request_ref.get(transaction=tx, timeout=3)
+            prior_request = request_snapshot.to_dict()
+            if prior_request and prior_request["requestHash"] != digest:
+                raise ApiError(409, "IDEMPOTENCY_CONFLICT", "같은 요청 ID의 입력이 변경되었습니다.")
+
+            # 코칭 문서를 같은 트랜잭션에서 읽어 삭제와 평가 갱신이 엇갈리지 않게 한다.
+            advice_snapshot = advice_ref.get(transaction=tx, timeout=3)
+            advice = advice_snapshot.to_dict()
+            if advice is None:
+                raise ApiError(404, "ADVICE_NOT_FOUND", "AI 답변을 찾을 수 없습니다.")
+            if advice.get("status") != "completed":
+                raise ApiError(409, "ADVICE_NOT_COMPLETED", "완료된 답변에만 평가할 수 있습니다.")
+
+            previous = feedback_ref.get(transaction=tx, timeout=3).to_dict()
+            if prior_request:
+                if (
+                    previous is None
+                    or request_snapshot.create_time < advice_snapshot.create_time
+                    or prior_request.get("adviceCreatedAt", advice_snapshot.create_time)
+                    != advice_snapshot.create_time
+                ):
+                    raise ApiError(
+                        409,
+                        "IDEMPOTENCY_CONFLICT",
+                        "삭제된 평가입니다. 새 요청 ID를 사용해 주세요.",
+                    )
+                # 최신 평가 뒤에 이전 요청이 재전송되어도 원래 응답만 재생한다.
+                return prior_request["result"]
+            if previous and previous.get("lastRequestId") == request_id:
+                if previous["lastRequestHash"] != digest:
+                    raise ApiError(
+                        409, "IDEMPOTENCY_CONFLICT", "같은 요청 ID의 입력이 변경되었습니다."
+                    )
+                return previous["lastResult"]
+
+            now = datetime.now(UTC)
+            result = "updated" if previous is not None else "created"
+            fields = {
+                "feedbackId": advice_id,
+                "uid": self.user.id,
+                "adviceId": advice_id,
+                "rating": body.rating,
+                "lastRequestId": request_id,
+                "lastRequestHash": digest,
+                "lastResult": result,
+                "createdAt": previous["createdAt"] if previous is not None else now,
+                "updatedAt": now,
+                "retentionExpiresAt": now + RETENTION,
+            }
+            if body.comment is not None:
+                fields["comment"] = body.comment
+            tx.set(feedback_ref, fields)
+            # 이전 요청 재생에 필요한 해시와 결과만 비공개 운영 문서에 남긴다.
+            tx.set(
+                request_ref,
+                {
+                    "requestHash": digest,
+                    "result": result,
+                    "adviceCreatedAt": advice_snapshot.create_time,
+                    "retentionExpiresAt": now + RETENTION,
+                },
+            )
+            return result
+
+        result = self.transaction(save)
+        return FeedbackResponse(
+            requestId=request_id,
+            feedbackId=advice_id,
+            adviceId=advice_id,
+            result=result,
+        )
+
     def remove(
         self,
         target_id: str,
@@ -368,9 +452,14 @@ class CoachingStore:
                     return
             record = ref.get(transaction=tx, timeout=3).to_dict()
             if not record:
-                if cutoff is None:
+                if revoke:
+                    return
+                # 답변 TTL이 먼저 끝나도 사용자는 남은 피드백을 개별 삭제할 수 있다.
+                record = feedback.get(transaction=tx, timeout=3).to_dict()
+                if not record and cutoff is None:
                     raise ApiError(404, "NOT_FOUND", "AI 기록을 찾을 수 없습니다.")
-                return
+                if not record:
+                    return
             if revoke:
                 if record.get("status") == "processing" and record["processingStartedAt"] <= cutoff:
                     self._cancel(tx, ref, record, datetime.now(UTC), purge=False)
@@ -410,20 +499,40 @@ class CoachingStore:
             return
         cutoff = operation["cutoff"]
         failed = 0
+        count_exact = True
         # 동일 삭제 키는 같은 기준 시각을 재사용한다. 이후 만들어진 새 요청은 유지된다.
         for collection in (self.coaching, self.feedback):
-            query = collection.where(filter=FieldFilter("createdAt", "<=", cutoff))
-            for snapshot in query.stream(timeout=15):
+            # 페이지를 먼저 소비해 개별 삭제 중에 조회 스트림이 만료되지 않게 한다.
+            query = collection.where(filter=FieldFilter("createdAt", "<=", cutoff)).limit(100)
+            cursor = None
+            while True:
                 try:
-                    if collection == self.coaching:
-                        self.remove(snapshot.id, cutoff=cutoff)
-                    else:
-                        snapshot.reference.delete(
-                            option=self.db.write_option(last_update_time=snapshot.update_time),
-                            timeout=3,
-                        )
-                except (ApiError, GoogleAPIError, GoogleAuthError, ValueError):
-                    failed += 1
+                    page = list((query.start_after(cursor) if cursor else query).stream(timeout=15))
+                except (GoogleAPIError, GoogleAuthError):
+                    remaining = collection.where(filter=FieldFilter("createdAt", "<=", cutoff))
+                    if cursor:
+                        remaining = remaining.start_after(cursor)
+                    try:
+                        failed += remaining.count().get(timeout=3)[0][0].value
+                    except (GoogleAPIError, GoogleAuthError):
+                        # 읽기와 집계가 모두 중단된 경우 건수는 하한이며 이를 응답에 표시한다.
+                        failed += 1
+                        count_exact = False
+                    break
+                if not page:
+                    break
+                for snapshot in page:
+                    try:
+                        if collection == self.coaching:
+                            self.remove(snapshot.id, cutoff=cutoff)
+                        else:
+                            snapshot.reference.delete(
+                                option=self.db.write_option(last_update_time=snapshot.update_time),
+                                timeout=3,
+                            )
+                    except (ApiError, GoogleAPIError, GoogleAuthError, ValueError):
+                        failed += 1
+                cursor = page[-1]
         if failed:
             logger.warning(
                 "AI deletion partially failed request_id=%s count=%d", request_id, failed
@@ -432,5 +541,6 @@ class CoachingStore:
                 207, "DELETE_PARTIAL_FAILURE", "일부 AI 기록을 삭제하지 못했습니다.", retryable=True
             )
             error.failed_count = failed
+            error.failed_count_exact = count_exact
             raise error
         op.update({"completed": True}, timeout=3)

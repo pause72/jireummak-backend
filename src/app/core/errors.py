@@ -12,6 +12,7 @@ class ApiError(Exception):
         self.retryable = retryable
         self.reset_at: datetime | None = None
         self.failed_count: int | None = None
+        self.failed_count_exact: bool | None = None
 
 
 def consent_required() -> ApiError:

@@ -20,6 +20,9 @@ class ErrorDetail(BaseModel):
     failedCount: int | None = Field(
         default=None, description="전체 삭제에서 일부만 실패했을 때 남은 실패 건수입니다."
     )
+    failedCountExact: bool | None = Field(
+        default=None, description="실패 건수가 정확한 값인지 나타냅니다. false이면 최소 건수입니다."
+    )
 
 
 class ErrorResponse(BaseModel):
@@ -40,4 +43,6 @@ def error_response(error: ApiError, request_id: str | None) -> JSONResponse:
         headers["Retry-After"] = str(max(1, ceil(delay)))
     if error.failed_count is not None:
         detail["failedCount"] = error.failed_count
+    if error.failed_count_exact is not None:
+        detail["failedCountExact"] = error.failed_count_exact
     return JSONResponse({"error": detail}, status_code=error.status, headers=headers)

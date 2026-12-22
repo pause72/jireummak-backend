@@ -22,6 +22,7 @@ def test_swagger_describes_auth_and_request_id_for_each_personalized_route():
     for path, method in (
         ("/v1/agent/consent", "patch"),
         ("/v1/agent/advice", "post"),
+        ("/v1/agent/feedback", "post"),
         ("/v1/agent/advice/{target_id}", "delete"),
         ("/v1/agent/data", "delete"),
     ):
@@ -41,6 +42,28 @@ def client():
     app.dependency_overrides[current_user] = lambda: "test-user"
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"rating": "positive"},
+        {"comment": "가" * 501},
+        {"adviceId": "not-a-uuid"},
+    ],
+)
+def test_invalid_feedback_is_rejected_before_storage(client, monkeypatch, body):
+    def storage_called(uid):
+        pytest.fail("잘못된 피드백은 저장소에 접근하지 않아야 한다.")
+
+    monkeypatch.setattr("app.api.routes.CoachingStore", storage_called)
+    response = client.post(
+        "/v1/agent/feedback",
+        headers={"X-Request-Id": str(uuid4())},
+        json={"adviceId": str(uuid4()), "rating": "helpful", **body},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "INVALID_INPUT"
 
 
 def test_header_is_required(client):
@@ -136,3 +159,50 @@ def test_unsafe_openai_falls_back_and_sends_only_masked_fields(monkeypatch):
     assert result.agent == "alternative"
     assert result.token_input == 15
     assert result.reasons == ["jev_routing_failed", "output_guardrail_failed"]
+
+
+@pytest.mark.parametrize("advice_type", ["reflection", "insight", "question_recommendation"])
+def test_p1_rule_fallback_uses_task_and_sends_only_approved_context(monkeypatch, advice_type):
+    prompts = []
+
+    async def unavailable(prompt, context):
+        prompts.append((prompt, context))
+        assert advice_type in context
+        assert "a@example.org" not in context
+        assert "private-user" not in context
+        assert "rawHistory" not in context
+        raise graph.ProviderUnavailable
+
+    monkeypatch.setattr(graph, "openai_advice", unavailable)
+    monkeypatch.setattr(graph, "claude_advice", unavailable)
+    monkeypatch.setattr(graph, "get_settings", lambda: Settings(_env_file=None, jev_api_key=""))
+    generated = asyncio.run(
+        graph.generate(
+            {
+                "adviceType": advice_type,
+                "userMessage": "",
+                "reason": "a@example.org",
+                "uid": "private-user",
+                "rawHistory": [{"name": "private-name"}],
+            }
+        )
+    )
+    assert generated.provider == "rule"
+    assert "rule_response" in generated.reasons
+    assert graph.TASKS[advice_type] in prompts[0][0]
+    assert generated.advice.questions
+    assert "보류가 끝난 뒤" not in generated.advice.action
+
+
+@pytest.mark.parametrize("advice_type", ["reflection", "insight", "question_recommendation"])
+def test_p1_rejects_unsafe_question_before_storage(client, monkeypatch, advice_type):
+    def storage_called(uid):
+        pytest.fail("가드레일 실패 요청은 저장소를 호출하지 않아야 한다.")
+
+    monkeypatch.setattr("app.api.routes.CoachingStore", storage_called)
+    body = {"adviceType": advice_type, "userMessage": "투자 자문"}
+    if advice_type == "reflection":
+        body["wishItemId"] = "sample"
+    response = client.post("/v1/agent/advice", headers={"X-Request-Id": str(uuid4())}, json=body)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "GUARDRAIL_BLOCKED"

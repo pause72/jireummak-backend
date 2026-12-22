@@ -43,7 +43,7 @@ def main() -> None:
     # 읽기 스트림을 먼저 소비해 한 건씩 정리하는 동안 조회 스트림이 만료되지 않게 한다.
     for snapshot in list(islice(expired.stream(timeout=15), MAX_PER_RUN)):
         owner = snapshot.reference.parent.parent
-        if owner is not None and owner.parent.path == "users":
+        if owner is not None and owner.parent == db.collection("users"):
             firestore.transactional(mark_expired)(
                 db.transaction(max_attempts=3),
                 snapshot.reference,
@@ -53,7 +53,7 @@ def main() -> None:
     released = 0
     for snapshot in list(islice(abandoned.stream(timeout=15), MAX_PER_RUN)):
         owner = snapshot.reference.parent.parent
-        if owner is not None and owner.parent.path == "users":
+        if owner is not None and owner.parent == db.collection("users"):
             CoachingStore(owner.id).release_abandoned(snapshot.id, now)
             released += 1
     logger.info("Maintenance processed wish_items=%d ai_leases=%d", cleaned, released)

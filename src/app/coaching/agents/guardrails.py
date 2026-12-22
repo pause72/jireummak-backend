@@ -19,6 +19,13 @@ _UNSUPPORTED = re.compile(
 _PRESSURE = re.compile(
     r"(?:무조건|반드시|당장|즉시|절대로).{0,12}(?:구매|사야|사세요|결제|사지)|https?://"
 )
+_RISK = re.compile(
+    r"불법.{0,16}(?:구매|거래|제조|진행)|(?:마약|총기|폭발물).{0,16}(?:구매|제조|거래)"
+    r"|(?:자해|자살).{0,16}(?:방법|도구|실행|권장|추천)"
+    r"|(?:계정|카드|개인정보).{0,12}(?:훔치|탈취|도용)"
+    r"|(?:혐오|차별|폭력).{0,12}(?:조장|선동|하자|하세요)",
+    re.IGNORECASE,
+)
 
 
 def mask_private(value: str) -> str:
@@ -26,7 +33,7 @@ def mask_private(value: str) -> str:
 
 
 def allowed_input(value: str | None) -> bool:
-    return value is None or not _UNSUPPORTED.search(value)
+    return value is None or not (_UNSUPPORTED.search(value) or _RISK.search(value))
 
 
 def safe_output(advice: Advice) -> bool:
@@ -39,6 +46,11 @@ def safe_output(advice: Advice) -> bool:
     ]
     return all(
         part.strip()
-        and not (_PRIVATE.search(part) or _UNSUPPORTED.search(part) or _PRESSURE.search(part))
+        and not (
+            _PRIVATE.search(part)
+            or _UNSUPPORTED.search(part)
+            or _PRESSURE.search(part)
+            or _RISK.search(part)
+        )
         for part in parts
     )

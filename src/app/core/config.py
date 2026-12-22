@@ -1,7 +1,13 @@
 from functools import lru_cache
 
-from pydantic import Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ProviderPrice(BaseModel):
+    input_per_million: float = Field(default=0, ge=0, allow_inf_nan=False)
+    output_per_million: float = Field(default=0, ge=0, allow_inf_nan=False)
+    per_call_usd: float = Field(default=0, ge=0, allow_inf_nan=False)
 
 
 class Settings(BaseSettings):
@@ -18,6 +24,10 @@ class Settings(BaseSettings):
     ai_quota_enabled: bool = True
     ai_daily_limit: int = Field(default=30, ge=1)
     ai_monthly_limit: int = Field(default=500, ge=1)
+    ai_max_output_tokens: int = Field(default=700, ge=100, le=1400)
+    ai_circuit_failures: int = Field(default=3, ge=1)
+    ai_circuit_cooldown_seconds: int = Field(default=60, ge=1)
+    ai_provider_prices: dict[str, ProviderPrice] = Field(default_factory=dict)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

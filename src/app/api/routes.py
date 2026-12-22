@@ -1,4 +1,4 @@
-"""Notion API 설계서 v1.8의 P0 개인화 엔드포인트."""
+"""Notion API 설계서 v1.8의 AI 코칭과 기록 관리 엔드포인트."""
 
 import asyncio
 import logging
@@ -13,7 +13,14 @@ from app.api.dependencies import current_user, request_id, request_id_value
 from app.api.error_responses import ErrorResponse
 from app.coaching.agents import graph
 from app.coaching.agents.guardrails import allowed_input
-from app.coaching.contracts import AdviceRequest, AdviceResponse, ConsentRequest, ConsentResponse
+from app.coaching.contracts import (
+    AdviceRequest,
+    AdviceResponse,
+    ConsentRequest,
+    ConsentResponse,
+    FeedbackRequest,
+    FeedbackResponse,
+)
 from app.coaching.store import CoachingStore
 from app.core.errors import ApiError
 
@@ -56,12 +63,12 @@ def consent(body: ConsentRequest, uid: UserId, key: RequestId) -> dict:
 @router.post(
     "/advice",
     response_model=AdviceResponse,
-    summary="2. 보류 중인 상품의 AI 코칭 요청",
+    summary="2. 구매 코칭·회고·인사이트·추천 질문 요청",
     response_description="저장된 코칭 답변, 답변 생성 경로, 사용량",
     responses={
         **_COMMON_ERRORS,
         403: error_docs("CONSENT_REQUIRED · AI 사용 동의 필요"),
-        404: error_docs("WISH_ITEM_NOT_FOUND · 내 보류 항목 ID 확인"),
+        404: error_docs("WISH_ITEM_NOT_FOUND / CONTEXT_NOT_FOUND · 내 항목 또는 구매 기록 확인"),
         409: error_docs(
             "WISH_ITEM_NOT_ACTIVE · 보류가 끝난 항목 / "
             "REQUEST_PROCESSING · 처리 중 / REQUEST_CANCELLED · 취소된 요청 / "
@@ -76,9 +83,7 @@ def consent(body: ConsentRequest, uid: UserId, key: RequestId) -> dict:
     },
 )
 async def advice(body: AdviceRequest, uid: UserId, key: RequestId) -> AdviceResponse:
-    """본인의 보류 항목 ID와 질문을 보내면 코칭 답변을 반환합니다."""
-    if body.adviceType != "coaching":
-        raise ApiError(422, "INVALID_INPUT", "현재 지원하는 adviceType은 coaching입니다.")
+    """adviceType으로 코칭·결정 회고·소비 인사이트·추천 질문을 선택합니다."""
     if not allowed_input(body.userMessage):
         raise ApiError(422, "GUARDRAIL_BLOCKED", "구매를 고민하는 내용만 입력해 주세요.")
 
@@ -112,6 +117,27 @@ async def record_failure(store: CoachingStore, key: str, token: str, code: str) 
         # 저장 장애는 lease 복구 경로에서 처리한다. 질문, 답변, SDK 예외 원문은 기록하지 않는다.
         logger.warning("AI failure status could not be saved request_id=%s code=%s", key, code)
         return True
+
+
+@router.post(
+    "/feedback",
+    response_model=FeedbackResponse,
+    summary="AI 답변에 피드백 남기기",
+    response_description="저장된 피드백 ID와 최초 저장·갱신 여부",
+    responses={
+        **_COMMON_ERRORS,
+        403: error_docs("CONSENT_REQUIRED · AI 사용 동의 필요"),
+        404: error_docs("ADVICE_NOT_FOUND · 내 답변 ID 확인"),
+        409: error_docs(
+            "ADVICE_NOT_COMPLETED · 완료된 답변만 평가 가능 / "
+            "IDEMPOTENCY_CONFLICT · 같은 ID에 다른 입력"
+        ),
+        422: error_docs(f"{_HEADER_ERROR} / INVALID_INPUT · 평가 또는 의견 형식 오류"),
+    },
+)
+def feedback(body: FeedbackRequest, uid: UserId, key: RequestId) -> FeedbackResponse:
+    """완료된 내 답변을 평가합니다. 새 요청 ID를 보내면 평가를 갱신합니다."""
+    return CoachingStore(uid).save_feedback(key, body)
 
 
 @router.delete(

@@ -5,12 +5,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from unicodedata import normalize
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import UUID4, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SCHEMA_VERSION = "1.0"
 Agent = Literal["reflection", "alternative", "decision_habit"]
 Provider = Literal["openai", "claude", "rule"]
 AdviceType = Literal["coaching", "reflection", "insight", "question_recommendation"]
+FeedbackRating = Literal["helpful", "not_helpful"]
+FeedbackResult = Literal["created", "updated"]
 FallbackReason = Literal[
     "jev_routing_failed",
     "openai_timeout",
@@ -40,10 +42,15 @@ class AdviceRequest(BaseModel):
             ]
         },
     )
-    adviceType: AdviceType = Field(description="현재 지원 유형은 coaching입니다.")
+    adviceType: AdviceType = Field(
+        description=(
+            "coaching 구매 코칭, reflection 결정 회고, "
+            "insight 소비 분석, question_recommendation 추천 질문"
+        )
+    )
     wishItemId: DocumentId | None = Field(
         default=None,
-        description="내 보류 항목의 Firestore 문서 ID. 코칭 시 필수입니다.",
+        description="내 구매 항목의 Firestore 문서 ID. 코칭·회고 시 필수입니다.",
     )
     userMessage: Annotated[str, Field(min_length=1, max_length=2000)] | None = Field(
         default=None,
@@ -149,3 +156,38 @@ class ConsentResponse(BaseModel):
     revokedAt: datetime | None = Field(
         description="최근 철회 시각입니다. 철회 이력이 없으면 null입니다."
     )
+
+
+class FeedbackRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "adviceId": "550e8400-e29b-41d4-a716-446655440000",
+                    "rating": "helpful",
+                    "comment": "대안을 생각하는 데 도움이 됐어요.",
+                }
+            ]
+        },
+    )
+
+    adviceId: UUID4 = Field(description="평가할 코칭 답변의 ID입니다.")
+    rating: FeedbackRating = Field(description="도움이 됐으면 helpful, 아니면 not_helpful입니다.")
+    comment: str | None = Field(default=None, max_length=500, description="선택 의견 (최대 500자)")
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def normalize_comment(cls, value: object) -> object:
+        # 길이와 요청 해시는 앞뒤 공백을 제거하고 NFC로 정규화한 의견을 기준으로 계산한다.
+        return normalize("NFC", value.strip()) if isinstance(value, str) else value
+
+
+class FeedbackResponse(BaseModel):
+    requestId: str = Field(description="피드백 요청의 X-Request-Id입니다.")
+    feedbackId: str = Field(description="저장된 피드백 문서 ID입니다.")
+    adviceId: str = Field(description="피드백 대상 답변 ID입니다.")
+    result: FeedbackResult = Field(
+        description="최초 저장은 created, 기존 평가 갱신은 updated입니다."
+    )
+    saved: Literal[True] = True

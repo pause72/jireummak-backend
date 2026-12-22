@@ -13,6 +13,8 @@ from app.api.error_responses import error_response
 from app.api.routes import router
 from app.core.errors import ApiError
 
+logging.basicConfig(level=logging.INFO)
+
 app = FastAPI(
     title="지름막 AI 백엔드",
     version="0.1.0",

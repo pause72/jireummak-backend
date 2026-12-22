@@ -1,0 +1,15 @@
+{
+  "indexes": [
+    {"collectionGroup": "wishItems", "queryScope": "COLLECTION_GROUP", "fields": [
+      {"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "expiresAt", "order": "ASCENDING"}]},
+    {"collectionGroup": "aiCoaching", "queryScope": "COLLECTION_GROUP", "fields": [
+      {"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "leaseExpiresAt", "order": "ASCENDING"}]},
+    {"collectionGroup": "aiCoaching", "queryScope": "COLLECTION", "fields": [
+      {"fieldPath": "wishItemId", "order": "ASCENDING"}, {"fieldPath": "createdAt", "order": "DESCENDING"}]},
+    {"collectionGroup": "wishItems", "queryScope": "COLLECTION", "fields": [
+      {"fieldPath": "status", "order": "ASCENDING"}, {"fieldPath": "decidedAt", "order": "DESCENDING"}]},
+    {"collectionGroup": "posts", "queryScope": "COLLECTION", "fields": [
+      {"fieldPath": "uid", "order": "ASCENDING"}, {"fieldPath": "createdAt", "order": "DESCENDING"}]}
+  ],
+  "fieldOverrides": []
+}
