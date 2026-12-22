@@ -10,7 +10,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![LangGraph](https://img.shields.io/badge/LangGraph-멀티%20에이전트-7C3AED?style=for-the-badge)](https://www.langchain.com/langgraph)
+[![LangGraph](https://img.shields.io/badge/LangGraph-역할%20라우팅-7C3AED?style=for-the-badge)](https://www.langchain.com/langgraph)
 [![Firebase](https://img.shields.io/badge/Firebase-Authentication-DD2C00?style=for-the-badge&logo=firebase&logoColor=white)](https://firebase.google.com/)
 
 [모바일 앱 저장소](https://github.com/pause72/jireummak) · [Google Play](https://play.google.com/store/apps/details?id=com.pause72.jireummak&hl=ko)
@@ -32,7 +32,12 @@
 - [AI Agent 기획서 v2.6](https://kyeongrak.notion.site/AI-Agent-430bf8f41a738013a34bdf0e171f74c0)
 - [API 설계서 v1.8](https://app.notion.com/p/432bf8f41a738157a66bdc427d974aba)
 - [데이터베이스 스키마 설계서 v1.6](https://app.notion.com/p/432bf8f41a7381debbffd24bfa8a0487)
+- [단일 에이전트 상태 전이 그래프 설계서 v0.2](https://app.notion.com/p/43dbf8f41a73810198e3ff852682b6ab)
+- [멀티 에이전트 협업 아키텍처 설계서 v0.2](https://app.notion.com/p/43dbf8f41a7381b5bd63fa0e1e33ccc5)
+- [AI 보안 가드레일 설계 문서 v0.2](https://app.notion.com/p/43dbf8f41a73811fbe23e594ff3836cf)
 - [WBS](https://docs.google.com/spreadsheets/d/1AGBeY6UmzHrn13ysoqhULIgsagOlJ_rVsjoep-8LyuY/edit?gid=202856084#gid=202856084)
+
+에이전트·가드레일 세 문서는 **구현 반영 초안**이며, 일부 구현 현황에는 이전 코드 기준 설명이 남아 있습니다. 아래 요약은 현재 소스와 대조한 결과입니다. 요청·응답, 오류 코드, 저장 상태·사용량 계약이 충돌하면 API·DB 설계서를 우선합니다. 예를 들어 규칙 응답도 `completed`로 저장하고, 저장소 장애는 `503 STORAGE_UNAVAILABLE`, 입력 길이 오류는 `422 INVALID_INPUT`으로 처리합니다.
 
 ## 구현 범위
 
@@ -58,6 +63,79 @@ Flutter에는 보류 항목에서 동의·질문·답변을 이어가는 기본 
 | 구매 결정·카테고리 요약 | 인사이트의 최근 100건 집계로 모델 맥락 제공 |
 | 24·48시간 알림·딥링크·샘플 등록·공유 카드·챌린지 화면 | 기획서의 모바일 작업으로 관리 |
 | 카테고리별 고정 질문·통계 화면·기록 검색 | Flutter의 로컬 문구·Firestore 조회 결과를 사용 |
+
+## 에이전트 설계와 현재 구현
+
+### 단일 그래프의 역할 라우팅
+
+현재는 하나의 LangGraph에서 요청마다 역할 하나를 선택합니다. 세 역할은 공통 `coach()`를 사용하며 역할 설명과 요청 유형에 맞춰 프롬프트를 구성합니다.
+
+| 역할(`agent`) | 담당 |
+|---|---|
+| `reflection` | 구매 동기·필요성·감정 점검 |
+| `alternative` | 이미 가진 물건·대여·수리 등 대안 탐색 |
+| `decision_habit` | 보류 중 행동 계획과 결정·소비 습관 회고 |
+
+`adviceType`은 사용자가 요청한 작업(`coaching`, `reflection`, `insight`, `question_recommendation`)이고, `agent`는 답변을 맡는 역할입니다. 두 값은 별도로 관리합니다. Jev가 역할과 추가 질문 필요 여부를 판단하고, 키 누락·오류·낮은 신뢰도 시 서버 규칙으로 역할을 선택합니다. 추가 질문이 필요하면 결론보다 확인 질문을 우선하도록 프롬프트에 반영합니다.
+
+신규·재처리 요청의 전체 흐름은 다음과 같습니다. 동의·멱등성·구매 맥락·한도 검증과 선점은 Firestore 트랜잭션으로 처리하고, 외부 모델은 트랜잭션 밖에서 호출합니다.
+
+```mermaid
+flowchart TD
+    A[인증·입력 검증] --> B[동의·멱등성·맥락 검증 및 사용량 예약·선점]
+    B --> C[Jev 또는 규칙 라우터]
+    C --> D[역할 선택 및 유형별 프롬프트 구성]
+    D --> E[OpenAI 생성·스키마·출력 검증]
+    E -->|통과| H[동의·선점 재확인 후 답변 저장·사용량 정산]
+    E -->|실패| F[Claude 생성·스키마·출력 검증]
+    F -->|통과| H
+    F -->|실패| G[유형별 고정 규칙 응답]
+    G --> H
+    H --> I[completed 응답]
+```
+
+| 상태·책임 | 현재 코드 |
+|---|---|
+| 그래프 State의 `context`, `agent`, `clarify`, `reasons`, `result` | [agents/graph.py](src/app/coaching/agents/graph.py) |
+| 인증·입력 차단·그래프 호출·전체 요청 마감 | [api/routes.py](src/app/api/routes.py), [api/middleware.py](src/app/api/middleware.py) |
+| 요청 유형별 구매 맥락과 최근 기록 집계 | [coaching/context.py](src/app/coaching/context.py) |
+| `requestId`·해시·동의·lease·`processing/completed/failed/cancelled` 관리 | [coaching/store.py](src/app/coaching/store.py) |
+| 사용량 예약·성공 차감·해제 | [coaching/usage.py](src/app/coaching/usage.py) |
+
+동일한 완료 요청은 모델을 다시 호출하지 않고 저장 결과를 재생합니다. 처리 중 철회·삭제·선점 변경은 완료 저장 전에 확인합니다. OpenAI·Claude의 검증된 답변이 저장된 경우에만 사용량을 차감하며, 규칙 응답은 예약만 해제합니다. 상세 시간 예산·복구·보관 기준은 아래 실행 및 저장·운영 항목을 따릅니다.
+
+### 멀티 에이전트 확장 범위
+
+멀티 에이전트 설계서는 공통 State를 관리하는 Orchestrator를 중심으로 전문 Agent·검증·저장을 분리하는 확장 방향을 정의합니다. 현재 구현 상태는 다음과 같습니다.
+
+| 설계 요소 | 현재 구현과 후속 범위 |
+|---|---|
+| Coaching·Reflection·Insight·Question 전문 Agent | 네 요청 유형을 공통 그래프·`coach()`·유형별 프롬프트로 처리. 독립 Agent 분리는 후속 범위 |
+| Orchestrator·공유 State·결과 조합 | 요청 제어는 API·저장소가 담당. 여러 Agent의 중간 결과 공유·조합은 후속 범위 |
+| Guardrail Agent·Persistence Worker | 검증 함수와 저장소 모듈로 분리되어 있음. 독립 Agent·비동기 워커 실행은 후속 범위 |
+| 협업 최적화 | Agent별 권한·실패 격리·지연·비용 비교는 전문 Agent 분리 이후 검증 |
+
+후속 확장에서도 공통 Advice 스키마와 API·DB 계약을 유지하고, 전문 Agent에는 최소 구매 맥락을 전달합니다. Agent 간 호출 순서와 공통 상태 변경은 Orchestrator가 관리하도록 설계합니다. 현재 P1 기능 지원 여부와 독립 Agent 협업의 구현 여부는 별도로 판단합니다.
+
+## AI 보안 가드레일
+
+가드레일은 네 가지 `adviceType`에 공통 적용됩니다. 서버가 인증·동의·입력·출력을 검증하며, 차단된 입력은 모델 호출이나 코칭 선점·사용량 예약으로 진행하지 않습니다.
+
+| 단계 | 현재 처리 | 관련 코드 |
+|---|---|---|
+| 인증·동의·소유권 | Firebase ID Token, 현재 정책 동의, 본인 구매 맥락 확인 | `api/dependencies.py`, `coaching/store.py`, `coaching/context.py` |
+| 입력 형식 | UUID v4, trim·NFC 정규화, 질문 최대 2,000자, 유형별 필수값 검사 | `coaching/contracts.py` |
+| 입력 안전성 | 전문 자문·시스템 지시 무시·비밀 공개·위험 요청의 정의된 패턴 차단 | `agents/guardrails.py`의 `allowed_input()` |
+| 개인정보·전송 범위 | 이메일·전화번호·카드번호 패턴 마스킹. 허용된 상품명·가격·카테고리·구매 이유·질문과 서버 요청 유형만 모델에 전달 | `coaching/context.py`, `agents/graph.py`의 `generate()` |
+| 출력 구조 | summary·action 각 500자, 배열 각 최대 5개·요소 각 200자, 필수 필드·타입 검사 | `coaching/contracts.py`의 `Advice` |
+| 출력 안전성 | 개인정보 패턴·구매 강요·결제 링크·전문 자문·위험 표현이 있는 모델 응답을 거절하고 다음 제공자로 폴백 | `agents/guardrails.py`의 `safe_output()`, `agents/graph.py`의 `coach()` |
+| 저장·로그 | 저장 직전 동의·취소 재확인. 마스킹한 질문 저장, 운영 로그에는 원문·인증 값 없이 오류·호출 메타데이터 기록 | `coaching/store.py`, `agents/runtime.py`, `api/middleware.py` |
+
+입력 길이·필수값 오류는 `422 INVALID_INPUT`, 입력 안전성 차단은 `422 GUARDRAIL_BLOCKED`입니다. 모델 출력이 스키마·안전성 검사를 통과하지 못하면 OpenAI → Claude → 규칙 응답 순으로 전환합니다. 최종 규칙 응답은 `provider=rule`, `usageCharged=false`로 저장합니다.
+
+설계서의 출력 개인정보 마스킹·표현 완화 재생성은 후속 설계에 해당합니다. 현재는 개인정보나 강요 표현이 검출된 모델 출력을 거절하고 폴백합니다. 확인되지 않은 상품·가격 정보를 만들지 않도록 프롬프트에 지시하지만, 별도의 사실 검증기·외부 근거 조회는 구현하지 않았습니다. 패턴 검사는 등록된 표현 범위를 검증하므로 모든 변형 표현의 탐지를 보장하지 않습니다.
+
+관련 회귀 검증은 [test_coaching.py](tests/test_coaching.py)의 개인정보 마스킹·저장 전 입력 차단·안전하지 않은 출력의 폴백, [test_providers.py](tests/test_providers.py)의 위험 입력·출력·제공자 실패·스키마 검증, [test_firestore_emulator.py](tests/test_firestore_emulator.py)의 동의·권한·취소 경쟁·사용량 정산 테스트에 연결됩니다.
 
 ## 🛠 Tech Stack
 
