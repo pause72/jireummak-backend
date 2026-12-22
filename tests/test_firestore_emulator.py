@@ -47,6 +47,7 @@ def local_firebase(monkeypatch):
     get_settings.cache_clear()
     db = Client(project=project, credentials=AnonymousCredentials())
     monkeypatch.setattr("app.coaching.store.firestore_client", lambda: db)
+    monkeypatch.setattr("app.profiles.nicknames.firestore_client", lambda: db)
     endpoint = f"http://{auth_host}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator"
     credentials = [httpx.post(endpoint, json={"returnSecureToken": True}).json() for _ in range(2)]
     user, other = credentials

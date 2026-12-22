@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 from app.coaching.agents.guardrails import allowed_input, mask_private
 from app.coaching.contracts import AdviceRequest
+from app.coaching.items import purchase_state, won_amount
 from app.core.errors import ApiError
 
 HISTORY_LIMIT = 100
@@ -27,8 +28,9 @@ def item_context(item: dict) -> dict:
             if not allowed_input(value):
                 raise ApiError(422, "GUARDRAIL_BLOCKED", "구매를 고민하는 내용만 입력해 주세요.")
             context[key] = mask_private(value)
-    if type(item.get("price")) in (int, float) and 0 <= item["price"] <= 10**12:
-        context["price"] = item["price"]
+    price = won_amount(item.get("price"))
+    if price is not None:
+        context["price"] = price
     return context
 
 
@@ -63,9 +65,10 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
         if item is None:
             raise ApiError(404, "WISH_ITEM_NOT_FOUND", "구매 항목을 찾을 수 없습니다.")
         ends = expiry(item)
-        waiting = item.get("status") == "waiting" and ends is not None and ends > now
-        finished = item.get("status") in {"decided", "expired"} or (
-            item.get("status") == "waiting" and ends is not None and ends <= now
+        status, decision = purchase_state(item)
+        waiting = status == "waiting" and ends is not None and ends > now
+        finished = status in {"decided", "expired"} or (
+            status == "waiting" and ends is not None and ends <= now
         )
         if (request.adviceType in {"coaching", "question_recommendation"} and not waiting) or (
             request.adviceType == "reflection" and not finished
@@ -74,8 +77,7 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
         context.update(item_context(item))
         if request.adviceType == "reflection":
             # 이전 문서는 결정 사유가 없을 수 있다. 존재하는 허용 필드만 사용한다.
-            decision = item.get("decision")
-            outcome = decision if decision in {"purchased", "skipped"} else "undecided"
+            outcome = decision or "undecided"
             context["reason"] = (
                 f"{context.get('reason', '')}\n결정 결과={outcome}\n{decision_context(item)}"
             ).strip()
@@ -97,22 +99,20 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
         decision_reasons = []
         for snapshot in records:
             record = snapshot.to_dict()
-            decision = record.get("decision")
-            if record.get("status") == "decided" and decision in {"purchased", "skipped"}:
+            status, decision = purchase_state(record)
+            price = won_amount(record.get("price"))
+            if status == "decided" and decision is not None:
                 decisions[decision] += 1
-                price = record.get("price")
-                if type(price) is int and 0 <= price <= 10**12:
+                if price is not None:
                     amounts[decision] += price
                 if len(decision_reasons) < 5:
                     reason = decision_context(record)
                     if reason:
                         decision_reasons.append(reason)
             ends = expiry(record)
-            waiting = record.get("status") == "waiting" and ends is not None and ends > now
-            if waiting:
-                price = record.get("price")
-                if type(price) is int and 0 <= price <= 10**12:
-                    amounts["waiting"] += price
+            waiting = status == "waiting" and ends is not None and ends > now
+            if waiting and price is not None:
+                amounts["waiting"] += price
             category = record.get("category")
             if isinstance(category, str) and allowed_input(category):
                 category = mask_private(category[:100])

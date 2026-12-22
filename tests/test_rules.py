@@ -26,6 +26,7 @@ def wish(now):
         "price": 849000,
         "reason": "출퇴근용",
         "createdAt": now,
+        "updatedAt": now,
         "startedAt": now,
         "expiresAt": now + timedelta(hours=72),
         "extendedCount": 0,
@@ -73,12 +74,21 @@ def test_wish_timestamps_and_state_transitions(local_firebase):
         write(
             url,
             user,
-            {"expiresAt": datetime.now(UTC) + timedelta(hours=72), "extendedCount": 1},
-            ["expiresAt", "extendedCount"],
+            {
+                "expiresAt": datetime.now(UTC) + timedelta(hours=72),
+                "extendedCount": 1,
+                "updatedAt": datetime.now(UTC),
+            },
+            ["expiresAt", "extendedCount", "updatedAt"],
         ).status_code
         == 200
     )
-    changes = {"status": "decided", "decision": "skipped", "decidedAt": datetime.now(UTC)}
+    changes = {
+        "status": "decided",
+        "decision": "skipped",
+        "decidedAt": datetime.now(UTC),
+        "updatedAt": datetime.now(UTC),
+    }
     assert write(url, user, changes, changes).status_code == 200
     assert (
         write(
@@ -142,6 +152,10 @@ def test_posts_initial_likes_and_immutable_creation_time(local_firebase):
         "createdAt": datetime.now(UTC),
         "likedBy": [],
         "likesCount": 0,
+        "itemName": "헤드폰",
+        "nickname": "테스터",
+        "resisted": True,
+        "type": "review",
     }
     url = f"{base}/posts/{uuid4()}"
     for changes in (

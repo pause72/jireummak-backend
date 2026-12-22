@@ -25,6 +25,7 @@ def test_swagger_describes_auth_and_request_id_for_each_personalized_route():
         ("/v1/agent/feedback", "post"),
         ("/v1/agent/advice/{target_id}", "delete"),
         ("/v1/agent/data", "delete"),
+        ("/v1/users/me/nickname", "patch"),
     ):
         operation = doc["paths"][path][method]
         header = next(p for p in operation["parameters"] if p["name"] == "X-Request-Id")

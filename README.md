@@ -44,6 +44,7 @@
 | `POST /v1/agent/feedback` | 내 완료 답변에 피드백 등록 또는 갱신 |
 | `DELETE /v1/agent/advice/{requestId}` | 해당 답변 및 연결 피드백 삭제 |
 | `DELETE /v1/agent/data` | 삭제 시작 시점까지의 AI 코칭·피드백 기록 삭제. 사용량 유지 |
+| `PATCH /v1/users/me/nickname` | 닉네임 인덱스·프로필을 트랜잭션으로 등록 또는 변경 |
 
 API 설계서 v1.8에 정의된 P1 백엔드 요청 유형과 피드백 API를 지원합니다.
 Flutter에는 보류 항목에서 동의·질문·답변을 이어가는 기본 코칭 연동이 추가됐습니다. 백엔드는 탈퇴 정리 CLI를 제공합니다. 기존 사용자 문서 ID 마이그레이션, 앱의 AI 데이터 설정 화면, 탈퇴 이벤트와 CLI 연결, 운영 TTL·스케줄 적용은 후속 작업입니다.
@@ -78,10 +79,12 @@ jireummak-backend/
 │   │   ├── routes.py              # 동의·코칭·피드백·삭제 API
 │   │   ├── dependencies.py        # Firebase 인증과 X-Request-Id 검증
 │   │   ├── middleware.py          # 공통 오류 처리와 코칭 요청 전체 마감
+│   │   ├── profiles.py            # 인증된 닉네임 관리 API
 │   │   └── error_responses.py     # 공통 HTTP 오류 형식
 │   ├── coaching/
 │   │   ├── contracts.py           # 요청·응답 스키마
 │   │   ├── context.py             # 유형별 구매 상태 검증과 최근 이력 집계
+│   │   ├── items.py               # 기존 구매 상태·원 단위 금액 정규화
 │   │   ├── store.py               # 동의 상태와 코칭·피드백 저장 및 삭제
 │   │   ├── usage.py               # 일·월 한도와 사용량 정산
 │   │   └── agents/
@@ -90,6 +93,7 @@ jireummak-backend/
 │   │       └── guardrails.py      # 개인정보 마스킹과 입력·출력 검증
 │   ├── core/                      # 환경 설정·공통 오류·요청 마감 상태(deadline.py)
 │   ├── infrastructure/            # Firebase Admin·Firestore 클라이언트 연결
+│   ├── profiles/                  # 닉네임 입력 검증·프로필 변경 트랜잭션
 │   ├── jobs/
 │   │   ├── account_cleanup.py     # 탈퇴 계정과 연관 데이터 정리
 │   │   └── maintenance.py         # 보류 항목과 AI 처리 기한 만료 정리
@@ -265,6 +269,36 @@ Swagger에서 `POST /v1/agent/feedback`을 열고 Firebase ID Token으로 인증
 - 전체 삭제는 100건씩 조회를 완료한 뒤 처리합니다. 스트림 장애도 `207 DELETE_PARTIAL_FAILURE`로 반환하고 동일 요청 ID로 재시도합니다. 남은 건수를 집계하며, 조회와 집계가 모두 실패하면 `failedCountExact: false`와 최소 실패 건수를 반환합니다. 정상 집계 시 `failedCountExact: true`입니다.
 - 입력·출력 필터에 불법 구매·계정 탈취·자해 도구·혐오 조장 패턴을 추가했습니다. 패턴 필터는 정의된 사례를 중심으로 검증하며 새 위험 표현은 평가 사례와 함께 추가합니다.
 
+### 설계 대조 리뷰 6건 반영
+
+1. 기존 형식의 `purchased`는 구매 결정, `cancelled`는 비구매 결정, `passed`는 미결정 만료로 읽습니다. 회고·인사이트·추천 질문에 공통 적용하며 원본 문서를 변경하지 않습니다. `passed`는 구매·비구매 건수와 절약 금액에 포함하지 않습니다. 기존 앱의 nullable 가격은 유지합니다.
+2. 개별 상품 맥락과 금액 집계는 같은 원 단위 정규화 함수를 사용합니다. `849000.0`처럼 정수 값 double은 정수로 변환하고, 소수·음수·비유한 값·bool·상한(1조 원) 초과 값은 맥락과 합계에서 제외합니다.
+3. DB §6.2·7의 서버 닉네임 트랜잭션을 `PATCH /v1/users/me/nickname`으로 제공합니다. `nicknames` 직접 쓰기와 프로필의 닉네임·변경 시각 직접 수정을 Rules에서 차단합니다. 앱의 닉네임 쓰기를 이 API로 전환한 후 새 Rules를 적용해야 합니다.
+4. 새 게시물의 필수 필드·자료형·허용 필드·초기 좋아요를 검증하고, 작성 시 닉네임·UID·생성 시각을 보호합니다. 기존 게시물의 누락 필드는 유지하면서 변경하는 필드는 타입을 검증합니다. 새 게시물의 `itemName`은 문자열이어야 하므로 상품명이 없는 경우 클라이언트에서 빈 문자열을 사용합니다. 프로필의 새 클라이언트 생성은 경로 UID와 같은 `documentId`만 허용하며 닉네임은 서버 API가 기록합니다. 중복 저장한 `documentId`는 다른 컬렉션에서도 경로와 같아야 합니다. 경로로 식별하는 기존 문서는 이 필드가 없어도 읽을 수 있습니다. 신규 스키마 구매 항목에는 Timestamp `updatedAt`이 필요하며 상태·결정·기한·연장 횟수를 변경할 때 갱신합니다.
+5. 사용자 하위 `wishItems`의 `status + expiresAt` 오름차순·내림차순 `COLLECTION` 인덱스를 추가했습니다. 배치용 `COLLECTION_GROUP` 인덱스는 별도로 유지합니다. 에뮬레이터는 복합 인덱스 존재를 검사하지 않으므로 설계 조회별 정의를 정적 회귀 테스트로 확인합니다. 실제 Firestore 인덱스 적용·쿼리 검증은 배포 단계에 남아 있습니다. [에뮬레이터와 실제 Firestore의 차이](https://firebase.google.com/docs/emulator-suite/connect_firestore#how_the_cloud_firestore_emulator_differs_from_production)
+6. `aiConsent`는 DB 설계의 `agreedAt`을 저장합니다. 이전 `grantedAt`은 읽기 호환을 제공하고 다음 새로운 동의·철회 저장 때 `agreedAt`으로 변환합니다. 응답에는 `agreedAt`과 같은 값의 deprecated `grantedAt`을 함께 제공해 기존 API 클라이언트를 지원합니다. 이전 동의 작업 재전송은 과거 응답의 시각만 보완해 재생하며 현재 동의 상태를 되돌리지 않습니다.
+
+### 닉네임 등록·변경 API
+
+Firebase ID Token과 작업별 UUID v4 `X-Request-Id`가 필요합니다. AI 동의와 AI 사용량은 적용하지 않습니다.
+
+```http
+PATCH /v1/users/me/nickname
+Authorization: Bearer <Firebase ID Token>
+X-Request-Id: <UUID v4>
+Content-Type: application/json
+
+{"nickname":"테스터"}
+```
+
+성공 응답은 `200`이며 `requestId`, 정규화된 `nickname`, UTC `nicknameLastChangedAt`을 반환합니다. 앞뒤 공백 제거·Unicode NFC 후 같은 이름을 같은 인덱스로 취급하며 대소문자는 구분합니다. 빈 값·슬래시·예약 문서 ID·제어 문자·UTF-8 1,500바이트 초과 입력은 `422 INVALID_INPUT`입니다.
+
+서버는 이전 닉네임 해제, 새 닉네임 선점, 프로필 갱신, 재전송 기록을 같은 Firestore 트랜잭션으로 처리합니다. 이전 인덱스는 본인 소유인 경우만 제거하고 기존 게시물의 닉네임 스냅샷은 유지합니다. 사용 중인 이름은 `409 NICKNAME_TAKEN`, 같은 요청 ID의 입력 변경은 `409 IDEMPOTENCY_CONFLICT`, 탈퇴 처리 중이면 `403 FORBIDDEN`, 저장 장애는 `503 STORAGE_UNAVAILABLE`입니다. 같은 요청 ID와 정규화된 같은 이름으로 재전송하면 처음 응답만 재생합니다.
+
+동시 변경 충돌이 SDK 트랜잭션 재시도 3회를 소진하면 `503 STORAGE_UNAVAILABLE`, `retryable: true`로 반환합니다. 같은 요청 ID와 본문으로 재시도합니다. 회귀 테스트는 동시 선점·변경 직후의 인덱스 일관성과 이 재전송 경로를 함께 확인합니다.
+
+닉네임 변경 주기 제한은 API·DB 설계서에 정의되지 않아 이 API에는 별도 기간 제한을 추가하지 않았습니다. 모바일의 기존 변경 주기 정책을 서버에서도 적용할 경우 API 계약과 테스트를 함께 정해야 합니다. 닉네임 작업 재전송 기록은 사용자 하위 `aiOperations/nickname-{requestId}`에 90일 보관합니다. 일반 AI 기록 삭제는 이 프로필 운영 기록을 삭제하지 않으며 탈퇴 정리는 함께 삭제합니다.
+
 ### 제공자 장애 차단과 비용 관측
 
 - `AI_MAX_OUTPUT_TOKENS=700`을 OpenAI·Claude에 공통 적용합니다.
@@ -394,12 +428,19 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | 서울 자정·월 경계 한도와 사용량 문서 ID 보완 | `test_current_quota_after_day_or_month_rollover`, `test_usage_document_id_is_added_to_legacy_usage_on_settle` |
 | 빈도 제한 요청의 구매 이력 조회 방지 | `test_rate_limited_requests_skip_history_reads` |
 | 제공자 사용량 누락·부분 누락과 실제 0 토큰의 구분 | `test_missing_usage_is_distinct_from_actual_zero` |
+| 기존 상태의 Rules 쓰기 → 회고·인사이트 연결 | `test_legacy_rules_to_reflection_and_insight` |
+| 신규·기존 데이터의 정수 값 double 금액과 잘못된 금액 배제 | `test_integral_double_amounts_in_new_schema`, `test_invalid_historical_amounts_are_not_used` |
+| 닉네임 정규화·동시 선점·동시 변경·실패 원복·기존 인덱스 소유권 | `test_review_regressions.py`의 `test_nickname_*`, `test_concurrent_renames_leave_one_index_for_the_profile` |
+| 프로필·닉네임 직접 쓰기 차단과 게시물 필수 필드·자료형·스냅샷 보호 | `test_profile_and_nickname_rules_protect_server_fields`, `test_post_*` |
+| 구매 항목 updatedAt 검증과 기존 문서 보완 | `test_modern_wish_updated_at_is_required_and_can_backfill_old_document` |
+| 동의 agreedAt 저장·이전 응답 재생·철회 상태 유지 | `test_consent_uses_agreed_at_and_preserves_legacy_replay` |
+| 문서의 조회별 collection·collection-group 인덱스 정의 | `test_required_indexes_cover_documented_query_scopes` |
 
 리뷰 회귀 테스트는 P1 결정 사유·금액·이전 질문, 100건 이후 부분 삭제·재시도, 작성자·좋아요 Rules, 탈퇴 중간 실패·재실행과 토큰 거절, 동일 요청 동시 선점·lease 소진·빈도 제한, 만료 작업을 검증합니다. `test_providers.py`는 Jev 응답 파싱·신뢰도·타임아웃, OpenAI 스키마 오류·토큰 보존, 모델 장애 폴백·비용 계산, Circuit Breaker 복구를 검증합니다. 외부 AI 응답에는 모의 데이터를 사용합니다.
 
-로컬 Auth·Firestore 에뮬레이터의 최종 실행 결과는 `82 passed`입니다. Ruff 검사·포맷 검사·`git diff --check`도 통과했습니다. 테스트에는 백엔드의 `firebase.json`과 `deploy/firestore.rules`를 사용했습니다.
+로컬 Auth·Firestore 에뮬레이터에서 기존 82개와 이번 리뷰 회귀 48개를 포함한 `130 passed`를 확인했습니다. Ruff 검사·포맷 검사·`git diff --check`도 통과했습니다. 테스트에는 백엔드의 `firebase.json`과 `deploy/firestore.rules`를 사용했습니다.
 
-잠금 파일을 사용하는 Docker 이미지 빌드, 컨테이너 기본 실행 명령의 `/health` 정상 응답, 컨테이너 내부 `uv pip check --python /app/.venv/bin/python`의 런타임 패키지 80개 호환성 검사를 확인했습니다. 클라우드 배포와 Rules 적용은 수행하지 않았습니다.
+잠금 파일을 사용하는 Docker 이미지 빌드, 컨테이너 기본 실행 명령의 `/health` 정상 응답, 새 닉네임 경로·동의 호환 필드의 OpenAPI 노출, 컨테이너 내부 `uv pip check --python /app/.venv/bin/python`의 런타임 패키지 80개 호환성 검사를 확인했습니다. 클라우드 배포와 Rules 적용은 수행하지 않았습니다.
 
 ## 개발 변경 기록
 

@@ -150,8 +150,11 @@ class ConsentResponse(BaseModel):
     requestId: str = Field(description="이 동의 변경 요청의 X-Request-Id입니다.")
     status: Literal["granted", "revoked"] = Field(description="저장된 동의 상태입니다.")
     policyVersion: str = Field(description="서버에 저장된 AI 정책 버전입니다.")
-    grantedAt: datetime | None = Field(
+    agreedAt: datetime | None = Field(
         description="최근 동의 시각입니다. 동의 이력이 없으면 null입니다."
+    )
+    grantedAt: datetime | None = Field(
+        deprecated=True, description="기존 앱 호환 필드입니다. agreedAt을 사용하세요."
     )
     revokedAt: datetime | None = Field(
         description="최근 철회 시각입니다. 철회 이력이 없으면 null입니다."

@@ -332,17 +332,27 @@ class CoachingStore:
                     raise ApiError(
                         409, "IDEMPOTENCY_CONFLICT", "같은 요청 ID의 입력이 변경되었습니다."
                     )
-                return old_op["response"]
+                # 이전 운영 기록도 같은 동의 시각으로 재생하며 현재 동의 상태는 덮지 않는다.
+                response = dict(old_op["response"])
+                agreed_at = response.get("agreedAt", response.get("grantedAt"))
+                return {**response, "agreedAt": agreed_at, "grantedAt": agreed_at}
             now = datetime.now(UTC)
             previous = account.get("aiConsent") or {}
             consent = {
                 "policyVersion": version,
                 "status": body.status,
-                "grantedAt": now if body.status == "granted" else previous.get("grantedAt"),
+                "agreedAt": now
+                if body.status == "granted"
+                else previous.get("agreedAt", previous.get("grantedAt")),
                 "revokedAt": now if body.status == "revoked" else previous.get("revokedAt"),
             }
-            result = {"requestId": request_id, **consent}
-            tx.set(self.user, {"aiConsent": consent}, merge=True)
+            result = {"requestId": request_id, **consent, "grantedAt": consent["agreedAt"]}
+            # map 전체를 교체해 이전 grantedAt 키를 제거하고 나머지 프로필 필드는 보존한다.
+            tx.set(
+                self.user,
+                {"documentId": self.user.id, "aiConsent": consent},
+                merge=["documentId", "aiConsent"],
+            )
             tx.set(
                 op,
                 {

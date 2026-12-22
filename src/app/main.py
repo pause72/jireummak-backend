@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.api.dependencies import request_id_value
 from app.api.error_responses import error_response
 from app.api.middleware import RequestSafetyMiddleware
+from app.api.profiles import router as profile_router
 from app.api.routes import router
 from app.core.errors import ApiError
 
@@ -26,9 +27,11 @@ app = FastAPI(
     openapi_tags=[
         {"name": "system", "description": "서버 상태 확인"},
         {"name": "agent", "description": "AI 동의·코칭·기록 삭제"},
+        {"name": "profile", "description": "사용자 닉네임 관리"},
     ],
 )
 app.include_router(router)
+app.include_router(profile_router)
 app.add_middleware(RequestSafetyMiddleware)
 logger = logging.getLogger(__name__)
 
