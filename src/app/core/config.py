@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     app_env: str = "local"
     firebase_project_id: str = "jireummak"
     openai_api_key: SecretStr = SecretStr("")
-    openai_model: str = "gpt-4.1-mini"
+    openai_model: str = "gpt-6-luna"
     anthropic_api_key: SecretStr = SecretStr("")
     anthropic_model: str = ""
     jev_api_key: SecretStr = SecretStr("")

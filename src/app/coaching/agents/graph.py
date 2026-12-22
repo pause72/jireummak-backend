@@ -127,15 +127,24 @@ async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
     settings = get_settings()
     if not settings.openai_api_key.get_secret_value():
         raise ProviderUnavailable
+    # Luna의 기본 추론은 medium이다. 짧은 코칭의 토큰·시간 예산에 맞춰 끈다.
+    # 이전 비추론 모델에는 지원하지 않는 reasoning_effort를 보내지 않는다.
+    reasoning = {"reasoning_effort": "none"} if settings.openai_model == "gpt-6-luna" else {}
     model = ChatOpenAI(
         model=settings.openai_model,
         api_key=settings.openai_api_key,
         timeout=10,
         max_retries=0,
         max_completion_tokens=settings.ai_max_output_tokens,
+        use_responses_api=False,
+        store=False,
+        **reasoning,
     )
     async with asyncio.timeout(10):
-        result = await model.with_structured_output(Advice, include_raw=True).ainvoke(
+        # SDK의 자동 전환에 기대지 않고 기존 Chat Completions·JSON Schema 계약을 유지한다.
+        result = await model.with_structured_output(
+            Advice, method="json_schema", strict=True, include_raw=True
+        ).ainvoke(
             [
                 SystemMessage(content=prompt),
                 HumanMessage(content=context),

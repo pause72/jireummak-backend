@@ -211,12 +211,29 @@ Copy-Item .env.example .env
 | `APP_ENV` | 실행 환경 이름 | `local` |
 | `FIREBASE_PROJECT_ID` | Firebase 프로젝트 ID | `jireummak` |
 | `OPENAI_API_KEY` | OpenAI API 키 | 빈 값 |
-| `OPENAI_MODEL` | 기본 코칭 모델 | `gpt-4.1-mini` |
+| `OPENAI_MODEL` | 기본 코칭 모델 | `gpt-6-luna` |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Claude 폴백 키와 사용할 모델 ID | 빈 값 |
 | `JEV_API_KEY`, `JEV_MODEL`, `JEV_MIN_CONFIDENCE` | Jev 라우팅 키·모델·신뢰도 기준 | 빈 키, `typesafe/jev-1.14`, `0.65` |
 | `AI_POLICY_VERSION` | API에서 요구하는 동의 정책 버전 | `1.0` |
 | `AI_QUOTA_ENABLED` | 일·월 내부 한도 적용. 비활성화 시 남은 횟수는 null | `true` |
 | `AI_DAILY_LIMIT`, `AI_MONTHLY_LIMIT` | 사용자별 일·월 안전 한도 | `30`, `500` |
+
+#### GPT-6 Luna 설정과 호환성
+
+기본 모델은 `gpt-6-luna`입니다. 기존 `.env`에 `OPENAI_MODEL`이 지정되어 있으면 그 값이 우선하므로 아래 설정을 확인하고 백엔드를 재시작합니다. `.env.example`의 `AI_MAX_OUTPUT_TOKENS`는 모델 출력 설정 항목 한 곳에서 관리합니다.
+
+```dotenv
+OPENAI_MODEL=gpt-6-luna
+AI_MAX_OUTPUT_TOKENS=700
+```
+
+Luna는 Chat Completions와 Structured Outputs를 지원합니다. 현재 단일 코칭 요청은 `use_responses_api=False`로 `/v1/chat/completions`를 사용하고, `method=json_schema`, `strict=True`로 Advice 스키마를 전달합니다. 모델이 임의 필드를 추가하거나 필수 필드를 누락한 결과는 검증을 통과하지 못합니다. [Luna 모델 안내](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+
+`gpt-6-luna`에는 `reasoning_effort=none`을 명시해 짧은 코칭의 추가 추론 토큰·지연을 줄입니다. 출력 한도는 `max_completion_tokens=AI_MAX_OUTPUT_TOKENS`, SDK 자동 재시도는 0회, 제공자 호출 예산은 10초, 결과 저장 요청은 `store=False`입니다. `temperature`·`top_p`는 전달하지 않습니다. 추론 파라미터를 지원하지 않는 기존 모델에 대한 설정 호환을 위해 Luna 이외 모델에는 이 추론 옵션을 추가하지 않습니다. [GPT-6 API 호환 기준](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra)
+
+거절·토큰 한도에 따른 잘린 응답·스키마 오류·출력 가드레일 실패·HTTP 오류·타임아웃은 기존 Claude → 규칙 응답 폴백으로 처리합니다. OpenAI 오류만으로 사용자에게 잘린 JSON을 반환하거나 사용량을 성공 차감하지 않습니다. 제공자 토큰과 비용은 실제로 관측한 값만 기록합니다.
+
+잠금 파일의 LangChain·OpenAI SDK를 그대로 사용해 모의 HTTP 전송으로 요청 경로·파라미터·JSON Schema·응답 파싱과 실패 폴백을 검증합니다. 실제 API 키·구매 데이터로 유료 OpenAI 요청은 실행하지 않았으므로 계정의 모델 접근 권한과 실제 답변 품질·지연은 별도 실호출 확인 대상입니다.
 
 로컬에서 개발용 Firebase를 연결하려면 Flutter와 백엔드에 같은 개발 프로젝트 ID를 지정하고 [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc)를 설정하세요. Cloud Run에서는 실행 서비스 계정에 개발 또는 운영 프로젝트의 Firestore 접근 권한을 부여하고 제공자 API 키를 Secret Manager로 주입합니다. `.env`와 인증 키는 커밋하지 않습니다.
 
@@ -386,10 +403,10 @@ Content-Type: application/json
 - `AI_PROVIDER_PRICES`에 실제 계약 단가를 입력하면 `estimatedCostUsd`를 계산합니다. 단가 또는 토큰을 알 수 없으면 `null`입니다. 이 운영 지표는 최종 저장된 답변만 차감하는 사용자 usage와 별도로 관리합니다.
 - 제공자 응답에 사용량이 없거나 일부만 있으면 해당 토큰은 `null`, `tokensKnown`은 `false`로 기록합니다. 토큰 단가 기반 비용도 `null`로 유지합니다. 실제로 입력·출력 토큰이 모두 `0`인 응답은 알려진 사용량으로 구분합니다. usage의 누적 토큰에는 관측한 값만 더하며, 호출당 고정 단가가 설정된 제공자는 토큰 정보 없이도 그 고정 비용을 계산할 수 있습니다.
 
-아래는 환경 변수의 구조를 보여주는 임의 단가 예시입니다. 실제 요금은 사용하는 계약 단가로 설정합니다.
+아래는 Luna의 표준 입력 $0.10·출력 $0.50/100만 토큰을 사용하는 단가 설정 예시입니다. 캐시·배치·지역 처리·장문 할증 등의 요금은 별도로 확인하고 사용하는 계약 단가로 조정합니다. 이 값은 비용 추정용이며 달러 기준 사용 한도를 강제하지 않습니다. [공식 모델 요금](https://developers.openai.com/api/docs/models/gpt-6-luna)
 
 ```dotenv
-AI_PROVIDER_PRICES={"openai:gpt-4.1-mini":{"input_per_million":1,"output_per_million":2},"jev:typesafe/jev-1.14":{"per_call_usd":0.001}}
+AI_PROVIDER_PRICES={"openai:gpt-6-luna":{"input_per_million":0.10,"output_per_million":0.50}}
 ```
 
 ### 탈퇴 정리 작업
@@ -514,6 +531,7 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | 구매 항목 updatedAt 검증과 기존 문서 보완 | `test_modern_wish_updated_at_is_required_and_can_backfill_old_document` |
 | 동의 agreedAt 저장·이전 응답 재생·철회 상태 유지 | `test_consent_uses_agreed_at_and_preserves_legacy_replay` |
 | 문서의 조회별 collection·collection-group 인덱스 정의 | `test_required_indexes_cover_documented_query_scopes` |
+| 실제 SDK의 Luna HTTP 요청·추론 비활성·strict JSON·토큰·비용, 거절·잘림·오류·타임아웃 폴백 | `test_openai_luna.py` |
 
 리뷰 회귀 테스트는 P1 결정 사유·금액·이전 질문, 100건 이후 부분 삭제·재시도, 작성자·좋아요 Rules, 탈퇴 중간 실패·재실행과 토큰 거절, 동일 요청 동시 선점·lease 소진·빈도 제한, 만료 작업을 검증합니다. `test_providers.py`는 Jev 응답 파싱·신뢰도·타임아웃, OpenAI 스키마 오류·토큰 보존, 모델 장애 폴백·비용 계산, Circuit Breaker 복구를 검증합니다. 외부 AI 응답에는 모의 데이터를 사용합니다.
 
