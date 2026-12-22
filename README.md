@@ -10,7 +10,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![LangGraph](https://img.shields.io/badge/LangGraph-멀티%20에이전트-7C3AED?style=for-the-badge)](https://www.langchain.com/langgraph)
+[![LangGraph](https://img.shields.io/badge/LangGraph-역할%20라우팅-7C3AED?style=for-the-badge)](https://www.langchain.com/langgraph)
 [![Firebase](https://img.shields.io/badge/Firebase-Authentication-DD2C00?style=for-the-badge&logo=firebase&logoColor=white)](https://firebase.google.com/)
 
 [모바일 앱 저장소](https://github.com/pause72/jireummak) · [Google Play](https://play.google.com/store/apps/details?id=com.pause72.jireummak&hl=ko)
@@ -23,25 +23,127 @@
 
 사고 싶은 물건이 생겼을 때, 지름막은 바로 결제하는 대신 **72시간 동안 구매를 보류**하며 생각을 정리하도록 돕습니다.
 
-이 저장소는 기존 Flutter 앱의 고도화를 위해 새롭게 시작하는 Python 백엔드 프로젝트입니다. LangGraph 기반의 AI 에이전트를 활용해 사용자의 소비 의사결정을 돕는 방향으로 기획하고 있습니다.
+이 저장소는 기존 Flutter 앱의 구매 보류 항목에 AI 코칭을 제공하는 Python 백엔드입니다. FastAPI가 인증·동의·코칭 기록을 관리하고, LangGraph가 상담 역할과 응답 제공자를 선택합니다.
 
 > 지름막은 소비를 막는 앱이 아닙니다. 한 번 더 생각하게 해주는 앱입니다.
 
-## 📚 Project Documents
 
-- [AI Agent 기획서](https://kyeongrak.notion.site/AI-Agent-430bf8f41a738013a34bdf0e171f74c0)
+## 설계 문서
+
+- [AI Agent 기획서 v2.6](https://kyeongrak.notion.site/AI-Agent-430bf8f41a738013a34bdf0e171f74c0)
+- [API 설계서 v1.8](https://app.notion.com/p/432bf8f41a738157a66bdc427d974aba)
+- [데이터베이스 스키마 설계서 v1.6](https://app.notion.com/p/432bf8f41a7381debbffd24bfa8a0487)
+- [단일 에이전트 상태 전이 그래프 설계서 v0.2](https://app.notion.com/p/43dbf8f41a73810198e3ff852682b6ab)
+- [멀티 에이전트 협업 아키텍처 설계서 v0.2](https://app.notion.com/p/43dbf8f41a7381b5bd63fa0e1e33ccc5)
+- [AI 보안 가드레일 설계 문서 v0.2](https://app.notion.com/p/43dbf8f41a73811fbe23e594ff3836cf)
 - [WBS](https://docs.google.com/spreadsheets/d/1AGBeY6UmzHrn13ysoqhULIgsagOlJ_rVsjoep-8LyuY/edit?gid=202856084#gid=202856084)
 
-## 🌱 Project Status
+에이전트·가드레일 세 문서는 **구현 반영 초안**이며, 일부 구현 현황에는 이전 코드 기준 설명이 남아 있습니다. 아래 요약은 현재 소스와 대조한 결과입니다. 요청·응답, 오류 코드, 저장 상태·사용량 계약이 충돌하면 API·DB 설계서를 우선합니다. 예를 들어 규칙 응답도 `completed`로 저장하고, 저장소 장애는 `503 STORAGE_UNAVAILABLE`, 입력 길이 오류는 `422 INVALID_INPUT`으로 처리합니다.
 
-프로젝트 기획과 개발 환경을 구성하는 초기 단계입니다. AI 에이전트의 역할과 구조, 앱과의 연동 방식은 기획과 개발을 진행하며 구체화할 예정입니다.
+## 구현 범위
+
+| 메서드와 경로 | 동작 |
+|---|---|
+| `GET /health` | 인증 및 외부 호출 없이 서비스·빌드 버전 응답 |
+| `PATCH /v1/agent/consent` | 현재 정책 동의 저장 또는 철회, 처리 중 요청 취소 |
+| `POST /v1/agent/advice` | 구매 코칭·회고·인사이트·추천 질문, 답변 저장 및 같은 요청의 응답 재생 |
+| `POST /v1/agent/feedback` | 내 완료 답변에 피드백 등록 또는 갱신 |
+| `DELETE /v1/agent/advice/{requestId}` | 해당 답변 및 연결 피드백 삭제 |
+| `DELETE /v1/agent/data` | 삭제 시작 시점까지의 AI 코칭·피드백 기록 삭제. 사용량 유지 |
+| `PATCH /v1/users/me/nickname` | 닉네임 인덱스·프로필을 트랜잭션으로 등록 또는 변경 |
+
+API 설계서 v1.8에 정의된 P1 백엔드 요청 유형과 피드백 API를 지원합니다.
+Flutter에는 보류 항목에서 동의·질문·답변을 이어가는 기본 코칭 연동이 추가됐습니다. 백엔드는 탈퇴 정리 CLI를 제공합니다. 기존 사용자 문서 ID 마이그레이션, 앱의 AI 데이터 설정 화면, 탈퇴 이벤트와 CLI 연결, 운영 TTL·스케줄 적용은 후속 작업입니다.
+
+문서 충돌 시 API v1.8·DB v1.6을 적용합니다. 전체 삭제는 동기 `204/207`, 내부 한도는 일 30회·월 500회, 규칙 응답은 `completed`이며 탈퇴 정리는 usage도 즉시 삭제합니다. lease는 60초, 최초 실행 후 최대 재처리 2회입니다.
+
+| P1 기능 | 담당과 현재 범위 |
+|---|---|
+| 결정 후 회고·소비 인사이트·추천 질문 | 백엔드 `adviceType` 세 유형 구현 |
+| 답변 다시 보기·피드백 | Firestore 본인 읽기와 서버 피드백 API |
+| 구매 결정·카테고리 요약 | 인사이트의 최근 100건 집계로 모델 맥락 제공 |
+| 24·48시간 알림·딥링크·샘플 등록·공유 카드·챌린지 화면 | 기획서의 모바일 작업으로 관리 |
+| 카테고리별 고정 질문·통계 화면·기록 검색 | Flutter의 로컬 문구·Firestore 조회 결과를 사용 |
+
+## 에이전트 설계와 현재 구현
+
+### 단일 그래프의 역할 라우팅
+
+현재는 하나의 LangGraph에서 요청마다 역할 하나를 선택합니다. 세 역할은 공통 `coach()`를 사용하며 역할 설명과 요청 유형에 맞춰 프롬프트를 구성합니다.
+
+| 역할(`agent`) | 담당 |
+|---|---|
+| `reflection` | 구매 동기·필요성·감정 점검 |
+| `alternative` | 이미 가진 물건·대여·수리 등 대안 탐색 |
+| `decision_habit` | 보류 중 행동 계획과 결정·소비 습관 회고 |
+
+`adviceType`은 사용자가 요청한 작업(`coaching`, `reflection`, `insight`, `question_recommendation`)이고, `agent`는 답변을 맡는 역할입니다. 두 값은 별도로 관리합니다. Jev가 역할과 추가 질문 필요 여부를 판단하고, 키 누락·오류·낮은 신뢰도 시 서버 규칙으로 역할을 선택합니다. 추가 질문이 필요하면 결론보다 확인 질문을 우선하도록 프롬프트에 반영합니다.
+
+신규·재처리 요청의 전체 흐름은 다음과 같습니다. 동의·멱등성·구매 맥락·한도 검증과 선점은 Firestore 트랜잭션으로 처리하고, 외부 모델은 트랜잭션 밖에서 호출합니다.
+
+```mermaid
+flowchart TD
+    A[인증·입력 검증] --> B[동의·멱등성·맥락 검증 및 사용량 예약·선점]
+    B --> C[Jev 또는 규칙 라우터]
+    C --> D[역할 선택 및 유형별 프롬프트 구성]
+    D --> E[OpenAI 생성·스키마·출력 검증]
+    E -->|통과| H[동의·선점 재확인 후 답변 저장·사용량 정산]
+    E -->|실패| F[Claude 생성·스키마·출력 검증]
+    F -->|통과| H
+    F -->|실패| G[유형별 고정 규칙 응답]
+    G --> H
+    H --> I[completed 응답]
+```
+
+| 상태·책임 | 현재 코드 |
+|---|---|
+| 그래프 State의 `context`, `agent`, `clarify`, `reasons`, `result` | [agents/graph.py](src/app/coaching/agents/graph.py) |
+| 인증·입력 차단·그래프 호출·전체 요청 마감 | [api/routes.py](src/app/api/routes.py), [api/middleware.py](src/app/api/middleware.py) |
+| 요청 유형별 구매 맥락과 최근 기록 집계 | [coaching/context.py](src/app/coaching/context.py) |
+| `requestId`·해시·동의·lease·`processing/completed/failed/cancelled` 관리 | [coaching/store.py](src/app/coaching/store.py) |
+| 사용량 예약·성공 차감·해제 | [coaching/usage.py](src/app/coaching/usage.py) |
+
+동일한 완료 요청은 모델을 다시 호출하지 않고 저장 결과를 재생합니다. 처리 중 철회·삭제·선점 변경은 완료 저장 전에 확인합니다. OpenAI·Claude의 검증된 답변이 저장된 경우에만 사용량을 차감하며, 규칙 응답은 예약만 해제합니다. 상세 시간 예산·복구·보관 기준은 아래 실행 및 저장·운영 항목을 따릅니다.
+
+### 멀티 에이전트 확장 범위
+
+멀티 에이전트 설계서는 공통 State를 관리하는 Orchestrator를 중심으로 전문 Agent·검증·저장을 분리하는 확장 방향을 정의합니다. 현재 구현 상태는 다음과 같습니다.
+
+| 설계 요소 | 현재 구현과 후속 범위 |
+|---|---|
+| Coaching·Reflection·Insight·Question 전문 Agent | 네 요청 유형을 공통 그래프·`coach()`·유형별 프롬프트로 처리. 독립 Agent 분리는 후속 범위 |
+| Orchestrator·공유 State·결과 조합 | 요청 제어는 API·저장소가 담당. 여러 Agent의 중간 결과 공유·조합은 후속 범위 |
+| Guardrail Agent·Persistence Worker | 검증 함수와 저장소 모듈로 분리되어 있음. 독립 Agent·비동기 워커 실행은 후속 범위 |
+| 협업 최적화 | Agent별 권한·실패 격리·지연·비용 비교는 전문 Agent 분리 이후 검증 |
+
+후속 확장에서도 공통 Advice 스키마와 API·DB 계약을 유지하고, 전문 Agent에는 최소 구매 맥락을 전달합니다. Agent 간 호출 순서와 공통 상태 변경은 Orchestrator가 관리하도록 설계합니다. 현재 P1 기능 지원 여부와 독립 Agent 협업의 구현 여부는 별도로 판단합니다.
+
+## AI 보안 가드레일
+
+가드레일은 네 가지 `adviceType`에 공통 적용됩니다. 서버가 인증·동의·입력·출력을 검증하며, 차단된 입력은 모델 호출이나 코칭 선점·사용량 예약으로 진행하지 않습니다.
+
+| 단계 | 현재 처리 | 관련 코드 |
+|---|---|---|
+| 인증·동의·소유권 | Firebase ID Token, 현재 정책 동의, 본인 구매 맥락 확인 | `api/dependencies.py`, `coaching/store.py`, `coaching/context.py` |
+| 입력 형식 | UUID v4, trim·NFC 정규화, 질문 최대 2,000자, 유형별 필수값 검사 | `coaching/contracts.py` |
+| 입력 안전성 | 전문 자문·시스템 지시 무시·비밀 공개·위험 요청의 정의된 패턴 차단 | `agents/guardrails.py`의 `allowed_input()` |
+| 개인정보·전송 범위 | 이메일·전화번호·카드번호 패턴 마스킹. 허용된 상품명·가격·카테고리·구매 이유·질문과 서버 요청 유형만 모델에 전달 | `coaching/context.py`, `agents/graph.py`의 `generate()` |
+| 출력 구조 | summary·action 각 500자, 배열 각 최대 5개·요소 각 200자, 필수 필드·타입 검사 | `coaching/contracts.py`의 `Advice` |
+| 출력 안전성 | 개인정보 패턴·구매 강요·결제 링크·전문 자문·위험 표현이 있는 모델 응답을 거절하고 다음 제공자로 폴백 | `agents/guardrails.py`의 `safe_output()`, `agents/graph.py`의 `coach()` |
+| 저장·로그 | 저장 직전 동의·취소 재확인. 마스킹한 질문 저장, 운영 로그에는 원문·인증 값 없이 오류·호출 메타데이터 기록 | `coaching/store.py`, `agents/runtime.py`, `api/middleware.py` |
+
+입력 길이·필수값 오류는 `422 INVALID_INPUT`, 입력 안전성 차단은 `422 GUARDRAIL_BLOCKED`입니다. 모델 출력이 스키마·안전성 검사를 통과하지 못하면 OpenAI → Claude → 규칙 응답 순으로 전환합니다. 최종 규칙 응답은 `provider=rule`, `usageCharged=false`로 저장합니다.
+
+설계서의 출력 개인정보 마스킹·표현 완화 재생성은 후속 설계에 해당합니다. 현재는 개인정보나 강요 표현이 검출된 모델 출력을 거절하고 폴백합니다. 확인되지 않은 상품·가격 정보를 만들지 않도록 프롬프트에 지시하지만, 별도의 사실 검증기·외부 근거 조회는 구현하지 않았습니다. 패턴 검사는 등록된 표현 범위를 검증하므로 모든 변형 표현의 탐지를 보장하지 않습니다.
+
+관련 회귀 검증은 [test_coaching.py](tests/test_coaching.py)의 개인정보 마스킹·저장 전 입력 차단·안전하지 않은 출력의 폴백, [test_providers.py](tests/test_providers.py)의 위험 입력·출력·제공자 실패·스키마 검증, [test_firestore_emulator.py](tests/test_firestore_emulator.py)의 동의·권한·취소 경쟁·사용량 정산 테스트에 연결됩니다.
 
 ## 🛠 Tech Stack
 
 | 구분 | 기술 |
 |---|---|
 | API | Python 3.11–3.14 · FastAPI · Uvicorn |
-| AI | LangGraph · LangChain · OpenAI API |
+| AI | LangGraph · LangChain · Jev · OpenAI · Anthropic Claude |
 | 인증 | Firebase Authentication · Firebase Admin SDK |
 | 개발 환경 | uv · Docker · pytest · Ruff |
 | 모바일 앱 | Flutter · Riverpod · Cloud Firestore |
@@ -49,19 +151,43 @@
 ## 📁 Project Structure
 
 ```text
-Jireummak-Backend/
+jireummak-backend/
 ├── src/app/
-│   ├── main.py             # FastAPI 앱과 헬스체크
-│   ├── api.py              # API 초기 구현
-│   ├── config.py           # 환경 변수 설정
-│   └── agents/
-│       └── graph.py        # LangGraph 초기 구현
-├── tests/                  # 테스트
-├── .env.example            # 환경 변수 예시
-├── Dockerfile              # 컨테이너 설정
-├── pyproject.toml          # 의존성 및 개발 도구 설정
-└── uv.lock                 # 의존성 잠금 파일
+│   ├── main.py                    # FastAPI 진입점과 헬스체크
+│   ├── api/
+│   │   ├── routes.py              # 동의·코칭·피드백·삭제 API
+│   │   ├── dependencies.py        # Firebase 인증과 X-Request-Id 검증
+│   │   ├── middleware.py          # 공통 오류 처리와 코칭 요청 전체 마감
+│   │   ├── profiles.py            # 인증된 닉네임 관리 API
+│   │   └── error_responses.py     # 공통 HTTP 오류 형식
+│   ├── coaching/
+│   │   ├── contracts.py           # 요청·응답 스키마
+│   │   ├── context.py             # 유형별 구매 상태 검증과 최근 이력 집계
+│   │   ├── items.py               # 기존 구매 상태·원 단위 금액 정규화
+│   │   ├── store.py               # 동의 상태와 코칭·피드백 저장 및 삭제
+│   │   ├── usage.py               # 일·월 한도와 사용량 정산
+│   │   └── agents/
+│   │       ├── graph.py           # Jev 라우팅 및 OpenAI → Claude → 규칙 응답
+│   │       ├── runtime.py         # 제공자별 장애 차단과 호출·토큰·비용 계측
+│   │       └── guardrails.py      # 개인정보 마스킹과 입력·출력 검증
+│   ├── core/                      # 환경 설정·공통 오류·요청 마감 상태(deadline.py)
+│   ├── infrastructure/            # Firebase Admin·Firestore 클라이언트 연결
+│   ├── profiles/                  # 닉네임 입력 검증·프로필 변경 트랜잭션
+│   ├── jobs/
+│   │   ├── account_cleanup.py     # 탈퇴 계정과 연관 데이터 정리
+│   │   └── maintenance.py         # 보류 항목과 AI 처리 기한 만료 정리
+│   └── maintenance.py             # 기존 배치 실행 명령의 진입점
+├── tests/                         # 단위·에뮬레이터 통합 테스트
+├── deploy/                        # Cloud Run 스크립트·Firestore 규칙·인덱스
+├── firebase.json                  # 백엔드 로컬 Firebase 에뮬레이터 설정
+├── .env.example                   # 환경 변수 예시
+├── .gcloudignore                  # Cloud Build에 업로드할 파일 범위
+├── Dockerfile                     # 컨테이너 설정
+├── pyproject.toml                 # 의존성 및 개발 도구 설정
+└── uv.lock                        # 의존성 잠금 파일
 ```
+
+API 요청은 `api/routes.py`에서 받아 `coaching/`에서 처리합니다. Firestore 연결 설정은 `infrastructure/`, 데이터 저장 규칙은 `coaching/store.py`에서 확인할 수 있습니다.
 
 ## 🚀 Getting Started
 
@@ -73,9 +199,9 @@ Jireummak-Backend/
 
 ### 2. 설치 및 환경 설정
 
-```bash
-uv sync --extra dev
-cp .env.example .env
+```powershell
+uv sync --locked --extra dev
+Copy-Item .env.example .env
 ```
 
 `.env`에 사용할 값을 입력합니다.
@@ -85,9 +211,20 @@ cp .env.example .env
 | `APP_ENV` | 실행 환경 이름 | `local` |
 | `FIREBASE_PROJECT_ID` | Firebase 프로젝트 ID | `jireummak` |
 | `OPENAI_API_KEY` | OpenAI API 키 | 빈 값 |
-| `OPENAI_MODEL` | 사용할 모델 | `gpt-4.1-mini` |
+| `OPENAI_MODEL` | 기본 코칭 모델 | `gpt-4.1-mini` |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Claude 폴백 키와 사용할 모델 ID | 빈 값 |
+| `JEV_API_KEY`, `JEV_MODEL`, `JEV_MIN_CONFIDENCE` | Jev 라우팅 키·모델·신뢰도 기준 | 빈 키, `typesafe/jev-1.14`, `0.65` |
+| `AI_POLICY_VERSION` | API에서 요구하는 동의 정책 버전 | `1.0` |
+| `AI_QUOTA_ENABLED` | 일·월 내부 한도 적용. 비활성화 시 남은 횟수는 null | `true` |
+| `AI_DAILY_LIMIT`, `AI_MONTHLY_LIMIT` | 사용자별 일·월 안전 한도 | `30`, `500` |
 
-Firebase Admin SDK가 인증 정보를 찾을 수 있도록 로컬에서는 [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc)를 설정하세요. 개발용 앱과 백엔드를 연결할 때는 **같은 개발용 Firebase 프로젝트**를 사용합니다. `.env`와 인증 키는 커밋하지 않습니다.
+로컬에서 개발용 Firebase를 연결하려면 Flutter와 백엔드에 같은 개발 프로젝트 ID를 지정하고 [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc)를 설정하세요. Cloud Run에서는 실행 서비스 계정에 개발 또는 운영 프로젝트의 Firestore 접근 권한을 부여하고 제공자 API 키를 Secret Manager로 주입합니다. `.env`와 인증 키는 커밋하지 않습니다.
+
+AI 제공자 키를 비워 두면 기본 규칙 응답으로 테스트할 수 있습니다. Firebase 연결과 AI 동의는 규칙 응답에도 필요합니다. 동의 확인 후 허용된 상품명·가격·카테고리·구매 이유·질문과 유형별 요약을 전송합니다. 결정 이유·이전 질문을 포함한 모든 텍스트의 이메일·전화번호·카드번호 패턴을 마스킹합니다.
+
+라우팅은 [Jev Decision API](https://thejevai.com/docs), 폴백은 [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create)를 사용합니다. Jev 호출은 최대 2초, OpenAI와 Claude 호출은 각각 최대 10초입니다. 코칭 API 전체 응답 예산은 25초이며, Cloud Run과 Flutter의 요청 타임아웃은 30초로 설정합니다.
+
+코칭 요청은 ASGI 미들웨어에서 인증·선점·모델 호출·완료 저장까지 같은 마감 시각을 공유합니다. 기한이 지나면 모델 작업을 취소하고 `504 PROVIDER_TIMEOUT`을 반환합니다. Firestore 작업은 트랜잭션 시작과 커밋 직전에 마감을 확인해 늦게 끝난 스레드의 새 저장을 차단합니다. 선점된 요청은 응답 후 최대 3초 동안 실패 상태와 사용량 예약을 정리하며, 정리 실패는 60초 lease 복구 경로로 처리합니다. 이미 서버로 전송된 커밋 RPC는 취소를 보장할 수 없으므로 응답 유실·타임아웃 후에는 같은 요청 ID와 본문으로 재시도해 저장 결과를 확인합니다.
 
 ### 3. 서버 실행
 
@@ -101,18 +238,297 @@ uv run uvicorn app.main:app --reload
 | `http://127.0.0.1:8000/docs` | Swagger UI API 문서 |
 | `http://127.0.0.1:8000/redoc` | ReDoc API 문서 |
 
-## 🧪 Quality Checks
+Docker로 서버 상태를 확인하려면 백엔드 폴더에서 이미지를 빌드하고 컨테이너를 실행합니다.
 
-```bash
-uv run ruff check .
-uv run pytest
+```powershell
+docker build -t jireummak-backend .
+docker run --rm -p 127.0.0.1:8081:8080 jireummak-backend
 ```
 
-## 🧭 Next Steps
+`http://127.0.0.1:8081/health`는 외부 자격증명 없이 확인할 수 있습니다.
+AI 기능까지 실행할 때는 필요한 환경 변수와 Firebase 인증을 컨테이너 실행 환경에 제공합니다.
 
-- [ ] 프로젝트 목표 및 핵심 기능 정의
-- [ ] 사용자 시나리오 및 AI 에이전트 구조 설계
-- [ ] 모바일 앱과 백엔드 연동 계획 수립
+Docker는 `uv==0.12.5`와 `uv sync --locked --no-dev --no-editable`로 `uv.lock`의 런타임 의존성을 설치합니다. 프로젝트 정의와 잠금 파일이 어긋나면 빌드를 실패시키며, 컨테이너는 `/app/.venv/bin`의 실행 파일을 사용합니다. `.gcloudignore`도 `uv.lock`을 업로드에 포함하므로 로컬 Docker와 Cloud Build가 같은 잠금 파일을 사용합니다.
+
+### 4. Swagger로 처음 테스트하기
+
+[로컬 Swagger](http://127.0.0.1:8000/docs)에서 API를 펼치고 **Try it out → Execute**를 누릅니다.
+
+1. **GET /health**로 서버가 응답하는지 확인합니다.
+2. **Authorize**에 Firebase ID Token을 붙여 넣습니다.
+3. **PATCH /v1/agent/consent**에서 현재 정책 버전으로 동의합니다.
+4. **POST /v1/agent/advice**에 보류 항목 문서 ID와 질문을 입력합니다.
+5. **POST /v1/agent/feedback**에서 완료 응답의 `adviceId`로 평가를 등록합니다.
+
+새 작업의 `X-Request-Id`는 PowerShell에서 `[guid]::NewGuid().ToString()`으로 생성합니다.
+같은 작업을 재시도할 때는 기존 ID와 입력을 그대로 사용합니다.
+
+### 5. PowerShell로 코칭 요청 확인
+
+Firestore의 `users/{Firebase UID}/wishItems/{wishItemId}`에 `status=waiting`인 개발용 항목을 준비합니다. `expiresAt`을 미래로 지정하거나 기존 데이터 형태대로 현재 `createdAt`을 저장합니다. Firebase ID Token으로 아래 요청을 전송합니다.
+
+```powershell
+$consentHeaders = @{
+    Authorization = "Bearer $firebaseIdToken"
+    "X-Request-Id" = [guid]::NewGuid().ToString()
+}
+Invoke-RestMethod http://127.0.0.1:8000/v1/agent/consent -Method Patch `
+    -Headers $consentHeaders -ContentType 'application/json' `
+    -Body '{"status":"granted","policyVersion":"1.0"}'
+
+$adviceHeaders = @{
+    Authorization = "Bearer $firebaseIdToken"
+    "X-Request-Id" = [guid]::NewGuid().ToString()
+}
+Invoke-RestMethod http://127.0.0.1:8000/v1/agent/advice -Method Post `
+    -Headers $adviceHeaders -ContentType 'application/json' `
+    -Body '{"adviceType":"coaching","wishItemId":"wish-001","userMessage":"Do I need it now?"}'
+```
+
+동일 요청을 네트워크 오류 후 재시도할 때는 기존 `X-Request-Id`와 본문을 재사용합니다.
+서버는 정규화한 요청 내용을 비교해 완료 기록을 재생하고, 처리 중이면 `409 REQUEST_PROCESSING`을 반환합니다.
+새 질문에는 새 UUID v4를 사용합니다. Flutter의 답변 재조회 경로는
+`users/{uid}/aiCoaching/{requestId}`입니다.
+
+Flutter는 빌드 설정 `JIREUMMAK_API_BASE_URL`로 API 주소를 지정하고 `JIREUMMAK_AI_POLICY_VERSION`을 백엔드 설정과 맞춥니다. 구매 보류 항목의 ID와 질문을 전송하며, 코칭 이력은 Firestore에서 완료 결과만 읽습니다. Flutter 실행과 화면 테스트는 모바일 저장소의 README에 정리했습니다.
+
+### 6. AI 답변 피드백 등록
+
+Swagger에서 `POST /v1/agent/feedback`을 열고 Firebase ID Token으로 인증합니다. 현재 AI 정책에 동의한 사용자는 본인의 `completed` 답변에 평가를 남길 수 있습니다. `X-Request-Id`에는 피드백 제출용 UUID v4를 입력하고, 본문의 `adviceId`에는 코칭 응답에서 받은 값을 넣습니다.
+
+```json
+{
+  "adviceId": "d4712387-b049-4feb-afb9-063e57642d41",
+  "rating": "helpful",
+  "comment": "구매 이유를 다시 정리하는 데 도움이 됐어요."
+}
+```
+
+- `rating`은 `helpful` 또는 `not_helpful`입니다. `comment`는 선택이며 양끝 공백을 제거하고 유니코드 NFC로 정규화한 뒤 최대 500자까지 저장합니다. 새 평가에서 `comment`를 생략하면 기존 코멘트가 지워집니다.
+- 성공 시 HTTP `200`으로 `requestId`, `feedbackId`, `adviceId`, `result`, `saved: true`를 반환합니다. `result`는 첫 등록이면 `created`, 새 요청 ID로 기존 평가를 변경하면 `updated`입니다.
+- 같은 ID와 같은 정규화된 본문으로 재시도하면 처음 응답을 돌려줍니다. 같은 ID로 다른 본문을 보내면 `409 IDEMPOTENCY_CONFLICT`입니다. 현재 AI 정책에 동의하지 않았으면 `403 CONSENT_REQUIRED`, 내 답변을 찾을 수 없으면 `404 ADVICE_NOT_FOUND`, 완료 전이면 `409 ADVICE_NOT_COMPLETED`입니다.
+- `users/{uid}/aiFeedback/{adviceId}`에 답변별 피드백 문서 한 개를 저장합니다. 보관 기한은 마지막 갱신부터 90일이며 피드백 등록은 AI 사용량을 차감하지 않습니다.
+- 늦게 도착한 재시도는 `users/{uid}/aiOperations/feedback-{requestId}`의 요청 해시와 결과로 처리합니다. 이 서버 전용 문서는 90일 보관 정책을 적용합니다.
+
+### 7. P1 회고·인사이트·추천 질문
+
+`POST /v1/agent/advice`에서 아래 본문을 사용합니다. Firebase 인증과 현재 정책 동의가 필요하며 각 새 요청에는 새 `X-Request-Id`를 사용합니다.
+
+| adviceType | 필수 입력 | 맥락과 조건 |
+|---|---|---|
+| `coaching` | `wishItemId`, `userMessage` | 본인 항목이 waiting이며 서버 기준 보류 기한 전 |
+| `reflection` | `wishItemId` | decided·expired 또는 서버 기준 기한이 지난 waiting 항목. 질문 선택 |
+| `insight` | 없음 | 최근 구매 기록 집계. `wishItemId`와 질문 선택 |
+| `question_recommendation` | 없음 | 최근 기록과 선택한 활성 waiting 항목에 맞는 질문. 질문 선택 |
+
+```json
+{"adviceType": "reflection", "wishItemId": "wish-001"}
+```
+
+```json
+{"adviceType": "insight"}
+```
+
+```json
+{"adviceType": "question_recommendation", "wishItemId": "wish-001"}
+```
+
+- 인사이트와 추천 질문은 `createdAt` 내림차순 최근 최대 100건의 결정 건수와 카테고리 건수를 집계합니다. 대기 카테고리는 서버 기준 기한 전인 waiting 항목만 포함하며 카테고리는 상위 10개까지 제공합니다. 이 조회 상한은 백엔드 구현 기준이며 전체 이력 통계로 해석하지 않습니다.
+- 구매·비구매·대기 금액을 집계합니다. 비구매 금액은 표본에서 구매하지 않기로 결정한 상품 가격의 합계입니다. 회고에는 선택 필드 `decisionReason`·`buyReasons`·`resistReasons`를 포함하며, 필드가 없는 기존 문서도 처리합니다. 각 텍스트는 최대 200자·목록은 5개입니다.
+- 추천 질문은 최근 코칭 20건 중 OpenAI·Claude의 완료 응답에서 이전 질문을 최대 5개 추출합니다. 처리 중·실패·규칙 응답은 제외합니다. 인사이트의 결정 사유 요약은 최대 5건입니다.
+- 모델에는 식별자와 구매 이력 원문 배열을 보내지 않습니다. 승인된 구매 맥락 필드의 `reason`에 마스킹한 결정 결과·집계를 담고, 서버 enum인 요청 유형으로 작업을 선택합니다.
+- 본인 항목이 없으면 `404 WISH_ITEM_NOT_FOUND`, 분석할 기록이 없으면 `404 CONTEXT_NOT_FOUND`, 유형별 상태가 맞지 않으면 `409 WISH_ITEM_NOT_ACTIVE`입니다. 입력 거절 시 답변 문서와 사용량 예약을 만들지 않습니다.
+- 모든 유형이 기존 동의·한도·요청 재생·삭제 흐름을 사용합니다. 사용자가 요청할 때 생성하며, 모델 장애 시 유형별 규칙 응답을 저장하고 사용량 예약을 해제합니다. 앱의 고정 질문 문구는 로컬에서 제공합니다.
+
+### 리뷰 오류 수정과 회귀 검증
+
+- 피드백 재시도 기록에 Firestore 답변의 생성 시각 `adviceCreatedAt`을 저장합니다. 답변이 같은 ID로 재생성되거나 피드백이 제거된 경우 이전 요청에 `409 IDEMPOTENCY_CONFLICT`를 반환합니다. 새 피드백은 새 요청 ID로 제출합니다. 이전 형식 운영 문서는 Firestore 자체 생성 시각으로 구분합니다.
+- 답변 TTL이 먼저 끝나 피드백만 남았어도 개별 삭제 API로 제거할 수 있습니다. 같은 삭제 요청 ID의 재시도는 `204`를 재생합니다.
+- Firestore 트랜잭션 충돌 재시도 3회를 소진하면 `503 STORAGE_UNAVAILABLE`, `retryable: true`를 반환합니다. 일반 입력 오류에 해당하는 `ValueError`는 기존 오류 처리로 전달합니다.
+- 전체 삭제는 100건씩 조회를 완료한 뒤 처리합니다. 스트림 장애도 `207 DELETE_PARTIAL_FAILURE`로 반환하고 동일 요청 ID로 재시도합니다. 남은 건수를 집계하며, 조회와 집계가 모두 실패하면 `failedCountExact: false`와 최소 실패 건수를 반환합니다. 정상 집계 시 `failedCountExact: true`입니다.
+- 입력·출력 필터에 불법 구매·계정 탈취·자해 도구·혐오 조장 패턴을 추가했습니다. 패턴 필터는 정의된 사례를 중심으로 검증하며 새 위험 표현은 평가 사례와 함께 추가합니다.
+
+### 설계 대조 리뷰 6건 반영
+
+1. 기존 형식의 `purchased`는 구매 결정, `cancelled`는 비구매 결정, `passed`는 미결정 만료로 읽습니다. 회고·인사이트·추천 질문에 공통 적용하며 원본 문서를 변경하지 않습니다. `passed`는 구매·비구매 건수와 절약 금액에 포함하지 않습니다. 기존 앱의 nullable 가격은 유지합니다.
+2. 개별 상품 맥락과 금액 집계는 같은 원 단위 정규화 함수를 사용합니다. `849000.0`처럼 정수 값 double은 정수로 변환하고, 소수·음수·비유한 값·bool·상한(1조 원) 초과 값은 맥락과 합계에서 제외합니다.
+3. DB §6.2·7의 서버 닉네임 트랜잭션을 `PATCH /v1/users/me/nickname`으로 제공합니다. `nicknames` 직접 쓰기와 프로필의 닉네임·변경 시각 직접 수정을 Rules에서 차단합니다. 앱의 닉네임 쓰기를 이 API로 전환한 후 새 Rules를 적용해야 합니다.
+4. 새 게시물의 필수 필드·자료형·허용 필드·초기 좋아요를 검증하고, 작성 시 닉네임·UID·생성 시각을 보호합니다. 기존 게시물의 누락 필드는 유지하면서 변경하는 필드는 타입을 검증합니다. 새 게시물의 `itemName`은 문자열이어야 하므로 상품명이 없는 경우 클라이언트에서 빈 문자열을 사용합니다. 프로필의 새 클라이언트 생성은 경로 UID와 같은 `documentId`만 허용하며 닉네임은 서버 API가 기록합니다. 중복 저장한 `documentId`는 다른 컬렉션에서도 경로와 같아야 합니다. 경로로 식별하는 기존 문서는 이 필드가 없어도 읽을 수 있습니다. 신규 스키마 구매 항목에는 Timestamp `updatedAt`이 필요하며 상태·결정·기한·연장 횟수를 변경할 때 갱신합니다.
+5. 사용자 하위 `wishItems`의 `status + expiresAt` 오름차순·내림차순 `COLLECTION` 인덱스를 추가했습니다. 배치용 `COLLECTION_GROUP` 인덱스는 별도로 유지합니다. 에뮬레이터는 복합 인덱스 존재를 검사하지 않으므로 설계 조회별 정의를 정적 회귀 테스트로 확인합니다. 실제 Firestore 인덱스 적용·쿼리 검증은 배포 단계에 남아 있습니다. [에뮬레이터와 실제 Firestore의 차이](https://firebase.google.com/docs/emulator-suite/connect_firestore#how_the_cloud_firestore_emulator_differs_from_production)
+6. `aiConsent`는 DB 설계의 `agreedAt`을 저장합니다. 이전 `grantedAt`은 읽기 호환을 제공하고 다음 새로운 동의·철회 저장 때 `agreedAt`으로 변환합니다. 응답에는 `agreedAt`과 같은 값의 deprecated `grantedAt`을 함께 제공해 기존 API 클라이언트를 지원합니다. 이전 동의 작업 재전송은 과거 응답의 시각만 보완해 재생하며 현재 동의 상태를 되돌리지 않습니다.
+
+### 닉네임 등록·변경 API
+
+Firebase ID Token과 작업별 UUID v4 `X-Request-Id`가 필요합니다. AI 동의와 AI 사용량은 적용하지 않습니다.
+
+```http
+PATCH /v1/users/me/nickname
+Authorization: Bearer <Firebase ID Token>
+X-Request-Id: <UUID v4>
+Content-Type: application/json
+
+{"nickname":"테스터"}
+```
+
+성공 응답은 `200`이며 `requestId`, 정규화된 `nickname`, UTC `nicknameLastChangedAt`을 반환합니다. 앞뒤 공백 제거·Unicode NFC 후 같은 이름을 같은 인덱스로 취급하며 대소문자는 구분합니다. 빈 값·슬래시·예약 문서 ID·제어 문자·UTF-8 1,500바이트 초과 입력은 `422 INVALID_INPUT`입니다.
+
+서버는 이전 닉네임 해제, 새 닉네임 선점, 프로필 갱신, 재전송 기록을 같은 Firestore 트랜잭션으로 처리합니다. 이전 인덱스는 본인 소유인 경우만 제거하고 기존 게시물의 닉네임 스냅샷은 유지합니다. 사용 중인 이름은 `409 NICKNAME_TAKEN`, 같은 요청 ID의 입력 변경은 `409 IDEMPOTENCY_CONFLICT`, 탈퇴 처리 중이면 `403 FORBIDDEN`, 저장 장애는 `503 STORAGE_UNAVAILABLE`입니다. 같은 요청 ID와 정규화된 같은 이름으로 재전송하면 처음 응답만 재생합니다.
+
+동시 변경 충돌이 SDK 트랜잭션 재시도 3회를 소진하면 `503 STORAGE_UNAVAILABLE`, `retryable: true`로 반환합니다. 같은 요청 ID와 본문으로 재시도합니다. 회귀 테스트는 동시 선점·변경 직후의 인덱스 일관성과 이 재전송 경로를 함께 확인합니다.
+
+닉네임 변경 주기 제한은 API·DB 설계서에 정의되지 않아 이 API에는 별도 기간 제한을 추가하지 않았습니다. 모바일의 기존 변경 주기 정책을 서버에서도 적용할 경우 API 계약과 테스트를 함께 정해야 합니다. 닉네임 작업 재전송 기록은 사용자 하위 `aiOperations/nickname-{requestId}`에 90일 보관합니다. 일반 AI 기록 삭제는 이 프로필 운영 기록을 삭제하지 않으며 탈퇴 정리는 함께 삭제합니다.
+
+### 제공자 장애 차단과 비용 관측
+
+- `AI_MAX_OUTPUT_TOKENS=700`을 OpenAI·Claude에 공통 적용합니다.
+- 제공자·모델별 연속 실패 `AI_CIRCUIT_FAILURES=3`회 후 `AI_CIRCUIT_COOLDOWN_SECONDS=60`초 동안 호출을 건너뛰고 폴백합니다. 시간이 지나면 복구 확인 한 건만 허용합니다. 상태는 프로세스 메모리에 있으므로 인스턴스 간 공유되지 않으며 재시작하면 초기화됩니다.
+- Jev·OpenAI·Claude의 각 시도마다 제공자·모델·결과·지연·관측 토큰을 INFO 로그에 남깁니다. 원문·UID·인증 값은 포함하지 않습니다. 스키마 오류·출력 거절로 버린 응답도 관측 토큰을 유지합니다. 모델 결과가 완료 저장되면 `aiCoaching.providerCalls`에도 기록합니다.
+- `AI_PROVIDER_PRICES`에 실제 계약 단가를 입력하면 `estimatedCostUsd`를 계산합니다. 단가 또는 토큰을 알 수 없으면 `null`입니다. 이 운영 지표는 최종 저장된 답변만 차감하는 사용자 usage와 별도로 관리합니다.
+- 제공자 응답에 사용량이 없거나 일부만 있으면 해당 토큰은 `null`, `tokensKnown`은 `false`로 기록합니다. 토큰 단가 기반 비용도 `null`로 유지합니다. 실제로 입력·출력 토큰이 모두 `0`인 응답은 알려진 사용량으로 구분합니다. usage의 누적 토큰에는 관측한 값만 더하며, 호출당 고정 단가가 설정된 제공자는 토큰 정보 없이도 그 고정 비용을 계산할 수 있습니다.
+
+아래는 환경 변수의 구조를 보여주는 임의 단가 예시입니다. 실제 요금은 사용하는 계약 단가로 설정합니다.
+
+```dotenv
+AI_PROVIDER_PRICES={"openai:gpt-4.1-mini":{"input_per_million":1,"output_per_million":2},"jev:typesafe/jev-1.14":{"per_call_usd":0.001}}
+```
+
+### 탈퇴 정리 작업
+
+탈퇴 요청을 확인한 운영자가 대상 프로젝트의 관리자 권한으로 실행하는 명령입니다. 대상 UID의 Auth 계정과 개인정보를 삭제하므로 실제 실행 시 대상 프로젝트·UID를 확인합니다.
+
+```powershell
+uv run python -m app.jobs.account_cleanup --uid '탈퇴가-확인된-Firebase-UID'
+```
+
+- `accountDeletionJobs/{uid}`에 pending·failed·completed 상태를 저장하고 사용자 문서를 `deletionPending`으로 잠급니다. Auth 계정을 비활성화하고 토큰을 철회합니다. API는 철회·비활성화·삭제된 계정의 토큰을 거절합니다.
+- 작성 게시물·닉네임과 다른 게시물의 좋아요 UID를 정리한 뒤 users 문서와 모든 하위 컬렉션을 재귀 삭제합니다. usage도 포함합니다. 데이터 정리가 끝난 뒤 Auth 계정을 삭제합니다.
+- 중간 실패는 failed로 기록하고 같은 UID로 명령을 다시 실행합니다. 기존 데이터를 다시 삭제해도 일관성을 유지하며, 운영 작업 기록은 사용자 문서 밖에 남겨 진행 상태를 확인합니다. 작업 기록 보관은 90일 TTL 정책입니다.
+- 탈퇴 기록이 있는 계정은 새 동의를 저장할 수 없고 클라이언트 Firestore 쓰기도 차단됩니다. CLI와 운영 탈퇴 이벤트·Cloud Run Job 연결은 배포 작업에서 구성합니다.
+
+API 실행 계정은 토큰 철회·비활성화 확인을 위해 `firebaseauth.users.get` 권한이 필요합니다. `roles/firebaseauth.viewer`가 이 권한을 포함합니다. 탈퇴 작업 실행 계정에는 Firestore 삭제 권한과 Auth 사용자 조회·수정·삭제 권한이 필요하며 `roles/firebaseauth.admin`이 Auth 관리 권한을 제공합니다. [Firebase Authentication IAM](https://docs.cloud.google.com/iam/docs/roles-permissions/firebaseauth), [세션 철회 확인](https://firebase.google.com/docs/auth/admin/manage-sessions)
+
+### 저장 및 운영 기준
+
+- `aiConsent`는 매 요청과 저장 직전에 확인합니다. 처리 선점에는 60초 lease와 최대 2회 재처리를 적용합니다. 선점 토큰이 바뀌거나 기록이 삭제되면 이전 실행의 결과는 저장되지 않습니다.
+- 서울 기준 일·월 사용량을 같은 Firestore 트랜잭션에서 예약하고 정산합니다. 정상 저장된 OpenAI·Claude 응답만 사용량을 차감하며, 규칙 응답·삭제·철회·방치된 lease는 예약을 해제합니다. 사용자별 10분 10회 제한은 Firestore 운영 문서로 관리합니다.
+- 자정·월 경계를 넘긴 요청의 정산은 예약한 원래 기간에 반영하고, 새 응답의 남은 횟수와 초기화 시각은 완료 시점의 서울 일·월 기준으로 표시합니다. 사용량 문서에는 DB 설계서의 `documentId`를 저장하며 기존 문서도 다음 예약·정산 시 보완합니다. 완료 요청 재생은 저장된 응답을 유지합니다.
+- 빈도 제한은 동의·동일 요청 확인 후 구매 이력 조회 전에 검사합니다. 제한된 새 요청은 이력 조회나 답변 문서·사용량 예약을 생성하지 않습니다.
+- 백엔드에서 검증하는 규칙·인덱스 원본은 `deploy/firestore.rules`, `deploy/firestore.indexes.json`입니다. `firebase.json`이 두 파일을 참조합니다. 게시물은 작성자만 내용 수정 가능하며 좋아요는 본인 UID의 정확한 ±1 변경만 허용합니다. 모바일 저장소의 기존 규칙은 별도 파일이므로 향후 적용 시 이 원본과 배포 경로를 일치시킵니다.
+- Firestore Rules는 보류 항목의 필수 필드·금액·상태 전이·72시간 기한·연장 횟수와 목표 금액의 정수·음수 여부를 검증합니다. 생성·시작 시각은 수정할 수 없고 완료 결정을 다시 대기 상태로 되돌릴 수 없습니다. 게시물 생성은 `likedBy: []`, `likesCount: 0`만 허용하며 생성 시각 수정도 차단합니다. 새 클라이언트 타임스탬프는 서버 시각보다 최대 1분 앞선 값까지 허용합니다.
+- 기존 Flutter 데이터 호환을 위해 `startedAt`·`expiresAt`·`decision`·`extendedCount`가 모두 없는 보류 항목에는 기존 `waiting/purchased/passed/cancelled` 상태와 선택 가격을 허용합니다. 기존의 정수 값 double 가격도 유지하며 소수 금액·음수는 거절합니다. 새 스키마와 기존 스키마 사이의 직접 전환은 Rules에서 차단하므로 전환은 별도 관리자 마이그레이션으로 처리합니다. 클라우드 Rules 적용은 배포 단계에서 진행합니다.
+- Firestore에서 `aiCoaching`, `aiFeedback`, `usage`, `aiOperations`, `accountDeletionJobs` 그룹의 `retentionExpiresAt` TTL을 설정합니다. 코칭·피드백·탈퇴 작업 기록 보관 정책은 90일이고 사용량은 기간 종료 후 13개월입니다. 탈퇴 시 사용량을 포함한 사용자 데이터는 즉시 정리합니다. 코드가 타임스탬프를 기록하므로 자동 삭제는 Firestore의 TTL 설정이 필요합니다.
+- Cloud Run Job 명령은 `python -m app.jobs.maintenance`입니다. 기존 `python -m app.maintenance`도 같은 작업을 실행합니다. 인덱스를 적용한 뒤 Cloud Scheduler에서 15분 간격으로 실행하도록 구성합니다. Job은 만료 보류 항목과 기한이 지난 AI lease를 각 실행 최대 500건 처리합니다. 기존 데이터의 만료는 API가 `createdAt + 72시간`으로 판단합니다.
+- 답변 JSON Schema는 `Advice.model_json_schema()`와 Swagger에서 확인할 수 있습니다. 구조나 제한을 바꾸면 저장소의 `SCHEMA_VERSION`도 갱신합니다. 운영 로그에는 질문이나 답변 원문을 남기지 않습니다.
+
+## 개발용 Cloud Run 배포
+
+운영 앱 데이터와 분리된 **개발용 Firebase 프로젝트**에 현재 백엔드를 배포하고, 클라우드에서 인증과 코칭 저장을 확인합니다. 기존 운영 프로젝트 ID `jireummak`과 에뮬레이터 프로젝트 ID는 개발 배포 스크립트에서 거절합니다.
+
+### 최초 준비
+
+1. 개발 프로젝트에 Firebase Authentication과 기본 Cloud Firestore 데이터베이스를 준비합니다. 테스트 계정과 보류 항목도 이 프로젝트에 만듭니다.
+2. Google Cloud CLI에서 `gcloud auth login`을 실행합니다. 개발 프로젝트에 결제 연결 및 Cloud Run·Cloud Build·Artifact Registry 설정이 필요합니다. [소스 배포 준비](https://docs.cloud.google.com/run/docs/deploying-source-code)
+3. 개발 프로젝트에 실행 서비스 계정 `jireummak-ai-dev`를 만들고 `roles/datastore.user`와 `roles/firebaseauth.viewer`를 부여합니다. 배포자는 해당 계정을 사용할 권한이, 테스트 호출자는 Cloud Run Invoker 권한이 필요합니다. 탈퇴 정리 작업은 위 탈퇴 정리 항목의 Auth 관리 권한도 필요합니다. [Cloud Run 실행 계정](https://docs.cloud.google.com/run/docs/securing/service-identity) · [Firestore IAM](https://docs.cloud.google.com/firestore/native/docs/security/iam) · [Firebase Auth IAM](https://docs.cloud.google.com/iam/docs/roles-permissions/firebaseauth)
+
+개발용 Firestore 규칙·인덱스를 적용할 때는 백엔드 폴더에서 아래 명령을 실행합니다. Authentication 로그인 제공자 설정은 개발 Firebase 콘솔에서 준비합니다.
+
+```powershell
+firebase deploy --only firestore --config firebase.json --project jireummak-ai-dev
+```
+
+### 배포와 업데이트
+
+백엔드 폴더에서 실행합니다. `-WhatIf`로 프로젝트·리전·서비스 이름을 먼저 확인할 수 있습니다.
+
+```powershell
+$devProjectId = '실제-개발-프로젝트-ID'
+.\deploy\cloud-run-dev.ps1 -ProjectId $devProjectId -WhatIf
+.\deploy\cloud-run-dev.ps1 -ProjectId $devProjectId
+```
+
+기본 리전은 서울(`asia-northeast3`)이며 다른 리전을 선택할 때는 `-Region`을 전달합니다. 서비스 호출에는 IAM 인증을 사용하며 개발 인스턴스는 0~2개로 설정합니다. Cloud Build가 저장소의 Dockerfile로 이미지를 빌드하므로 로컬 Docker 엔진을 켤 필요가 없습니다. `gcloud meta list-files-for-upload`로 `.gcloudignore`가 적용된 업로드 목록을 확인할 수 있습니다. 코드가 바뀌면 같은 배포 명령을 다시 실행합니다. [Cloud Run 리전](https://docs.cloud.google.com/run/docs/locations) · [소스 업로드 제외 규칙](https://docs.cloud.google.com/sdk/gcloud/reference/topic/gcloudignore)
+
+### 클라우드 Firestore 저장 확인
+
+개발 계정으로 로그인해 받은 Firebase ID Token을 `$firebaseIdToken`에 준비합니다. 그 계정의 `users/{uid}/wishItems/wish-001` 문서에 상품명 `name`, `status: waiting`, 미래 시각의 `expiresAt`(Timestamp)을 넣습니다.
+
+```powershell
+$serviceUrl = gcloud run services describe jireummak-ai-dev --project=$devProjectId `
+    --region=asia-northeast3 --format="value(status.url)"
+$runIdToken = gcloud auth print-identity-token
+$runHeaders = @{ 'X-Serverless-Authorization' = "Bearer $runIdToken" }
+Invoke-RestMethod "$serviceUrl/health" -Headers $runHeaders
+
+$headers = @{
+    'X-Serverless-Authorization' = "Bearer $runIdToken"
+    Authorization = "Bearer $firebaseIdToken"
+    'X-Request-Id' = [guid]::NewGuid().ToString()
+}
+Invoke-RestMethod "$serviceUrl/v1/agent/consent" -Method Patch -Headers $headers `
+    -ContentType 'application/json' -Body '{"status":"granted","policyVersion":"1.0"}'
+
+$headers['X-Request-Id'] = [guid]::NewGuid().ToString()
+$advice = Invoke-RestMethod "$serviceUrl/v1/agent/advice" -Method Post -Headers $headers `
+    -ContentType 'application/json' `
+    -Body '{"adviceType":"coaching","wishItemId":"wish-001","userMessage":"Do I need it now?"}'
+$advice | Select-Object adviceId, status, provider, usageCharged
+```
+
+Cloud Run은 `X-Serverless-Authorization`으로 호출자를 검증하고, 백엔드는 `Authorization`의 Firebase ID Token으로 앱 사용자를 확인합니다. AI 제공자 키를 설정하지 않은 첫 배포의 정상 응답은 `status: completed`, `provider: rule`입니다. 개발용 Firebase 콘솔에서 `users/{uid}/aiCoaching/{adviceId}`를 열어 `advice` 필드가 있는지 확인합니다. [Cloud Run 개발자 인증](https://docs.cloud.google.com/run/docs/authenticating/developers) · [헤더 구성](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+
+## 🧪 Quality Checks
+
+```powershell
+uv run --locked --extra dev ruff check .
+uv run --locked --extra dev pytest
+```
+
+Firebase CLI와 호환 JDK가 있으면 백엔드 폴더에서 로컬 에뮬레이터 통합 테스트를 실행합니다.
+
+```powershell
+firebase emulators:exec --config firebase.json --only auth,firestore --project demo-jireummak "uv run --locked --extra dev pytest tests -q"
+```
+
+통합 테스트는 가상 Firebase 프로젝트에서 인증·Rules·트랜잭션과 피드백 등록·갱신·재시도·삭제를 확인합니다. AI 응답에는 모의 데이터를 사용합니다.
+
+| 요구사항 또는 수정 항목 | 테스트 |
+|---|---|
+| FR-012 · AI-FR-005 피드백과 재전송 | `test_feedback_create_update_and_replay` |
+| 삭제 후 재생성된 답변의 잘못된 피드백 재생 방지 | `test_feedback_replay_after_advice_recreated` |
+| 답변 만료 후 피드백 삭제 | `test_orphan_feedback_can_be_deleted` |
+| 충돌 소진 후 재시도 가능한 오류 | `test_exhausted_transaction_returns_retryable_storage_error` |
+| P1 세 유형 저장·멱등성·한도, NFR-006 | `test_p1_advice_save_replay_and_quota` |
+| P1 동의·소유권·상태 검증, NFR-001 | `test_p1_consent_and_context_validation`, `test_p1_item_state_rules` |
+| P1 모델 장애 대체와 개인정보 필터 | `test_p1_rule_fallback_uses_task_and_sends_only_approved_context` |
+| P1 입력 가드레일 | `test_p1_rejects_unsafe_question_before_storage` |
+| 최근 100건 집계·대기 카테고리 분리 | `test_p1_history_is_bounded_and_aggregated` |
+| 보류 항목·저축 목표 필드 검증, 상태·시각 보호, 게시물 초기 좋아요 | `test_rules.py` |
+| 모델 취소와 저장 전·트랜잭션 중 타임아웃, 예약 해제 | `test_deadline_cancels_generation_and_releases_usage`, `test_deadline_blocks_late_storage_worker` |
+| 서울 자정·월 경계 한도와 사용량 문서 ID 보완 | `test_current_quota_after_day_or_month_rollover`, `test_usage_document_id_is_added_to_legacy_usage_on_settle` |
+| 빈도 제한 요청의 구매 이력 조회 방지 | `test_rate_limited_requests_skip_history_reads` |
+| 제공자 사용량 누락·부분 누락과 실제 0 토큰의 구분 | `test_missing_usage_is_distinct_from_actual_zero` |
+| 기존 상태의 Rules 쓰기 → 회고·인사이트 연결 | `test_legacy_rules_to_reflection_and_insight` |
+| 신규·기존 데이터의 정수 값 double 금액과 잘못된 금액 배제 | `test_integral_double_amounts_in_new_schema`, `test_invalid_historical_amounts_are_not_used` |
+| 닉네임 정규화·동시 선점·동시 변경·실패 원복·기존 인덱스 소유권 | `test_review_regressions.py`의 `test_nickname_*`, `test_concurrent_renames_leave_one_index_for_the_profile` |
+| 프로필·닉네임 직접 쓰기 차단과 게시물 필수 필드·자료형·스냅샷 보호 | `test_profile_and_nickname_rules_protect_server_fields`, `test_post_*` |
+| 구매 항목 updatedAt 검증과 기존 문서 보완 | `test_modern_wish_updated_at_is_required_and_can_backfill_old_document` |
+| 동의 agreedAt 저장·이전 응답 재생·철회 상태 유지 | `test_consent_uses_agreed_at_and_preserves_legacy_replay` |
+| 문서의 조회별 collection·collection-group 인덱스 정의 | `test_required_indexes_cover_documented_query_scopes` |
+
+리뷰 회귀 테스트는 P1 결정 사유·금액·이전 질문, 100건 이후 부분 삭제·재시도, 작성자·좋아요 Rules, 탈퇴 중간 실패·재실행과 토큰 거절, 동일 요청 동시 선점·lease 소진·빈도 제한, 만료 작업을 검증합니다. `test_providers.py`는 Jev 응답 파싱·신뢰도·타임아웃, OpenAI 스키마 오류·토큰 보존, 모델 장애 폴백·비용 계산, Circuit Breaker 복구를 검증합니다. 외부 AI 응답에는 모의 데이터를 사용합니다.
+
+로컬 Auth·Firestore 에뮬레이터에서 기존 82개와 이번 리뷰 회귀 48개를 포함한 `130 passed`를 확인했습니다. Ruff 검사·포맷 검사·`git diff --check`도 통과했습니다. 테스트에는 백엔드의 `firebase.json`과 `deploy/firestore.rules`를 사용했습니다.
+
+잠금 파일을 사용하는 Docker 이미지 빌드, 컨테이너 기본 실행 명령의 `/health` 정상 응답, 새 닉네임 경로·동의 호환 필드의 OpenAPI 노출, 컨테이너 내부 `uv pip check --python /app/.venv/bin/python`의 런타임 패키지 80개 호환성 검사를 확인했습니다. 클라우드 배포와 Rules 적용은 수행하지 않았습니다.
+
+## 개발 변경 기록
+
+API, Firestore 필드, 환경 변수, 실행·테스트·배포 절차를 변경할 때는 관련 코드와 함께 이 README의 해당 항목을 갱신합니다.
+
+백엔드의 `.gitignore`는 가상환경, 실제 환경 변수·인증 파일, 테스트 캐시, 빌드 결과물을 제외합니다.
+`.env.example`과 `uv.lock`은 팀의 환경 설정과 의존성 재현을 위해 커밋합니다.
+`.env.example`에서 변수의 역할과 기본값을, `.dockerignore`에서 이미지 빌드에 전달하지 않는
+파일을 확인할 수 있습니다. `Dockerfile`에는 Python 런타임, 패키지 설치, Uvicorn 시작 단계를 정리했습니다.
 
 ---
 

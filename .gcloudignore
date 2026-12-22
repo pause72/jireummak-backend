@@ -1,0 +1,25 @@
+# Cloud Run 소스 배포 · Cloud Build 업로드 범위
+# Dockerfile이 사용하는 파일만 올립니다. 런타임 설정은 배포할 때 별도로 전달합니다.
+/*
+!/Dockerfile
+!/.dockerignore
+!/pyproject.toml
+!/uv.lock
+!/README.md
+!/src/
+!/src/**
+
+# src/ 아래에 놓인 개발 환경 파일과 인증 파일도 제외합니다.
+**/__pycache__/
+**/*.py[cod]
+**/.env
+**/.env.*
+**/.envrc.local
+**/*firebase-adminsdk*.json
+**/service-account*.json
+**/secrets/
+**/.secrets/
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

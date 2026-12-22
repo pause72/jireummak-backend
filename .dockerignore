@@ -1,6 +1,73 @@
-.git
-.venv
-.env
-__pycache__
-.pytest_cache
-.ruff_cache
+# 지름막 FastAPI 백엔드 · Docker 빌드 컨텍스트
+# docker build가 Docker 엔진으로 보내는 파일의 범위를 줄입니다.
+# Dockerfile은 패키지 메타데이터와 src/를 사용합니다.
+
+# ── 환경 변수와 인증 파일 ────────────────────────────────
+# 환경 설정은 컨테이너를 실행할 때 전달합니다. .env.example도 이미지 빌드에는 필요하지 않습니다.
+**/.env
+**/.env.*
+**/.envrc.local
+**/*firebase-adminsdk*.json
+**/service-account*.json
+**/secrets/
+**/.secrets/
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+
+# ── 버전 관리와 편집기 설정 ───────────────────────────────
+# Git 이력과 개인 IDE·운영체제 파일은 앱 실행에 필요하지 않습니다.
+**/.git
+**/.idea/
+**/.vscode/
+**/*.iml
+**/*.swp
+**/*.swo
+**/*~
+**/.DS_Store
+**/Thumbs.db
+**/Desktop.ini
+
+# ── Python 환경과 캐시 ───────────────────────────────────
+# 컨테이너의 Linux 환경용 의존성은 빌드 중에 설치합니다.
+# 호스트에 이미 설치된 패키지와 컴파일 캐시는 재사용하지 않습니다.
+**/.venv/
+**/venv/
+**/.direnv/
+**/__pycache__/
+**/*.py[cod]
+
+# ── 테스트·패키징 결과 ───────────────────────────────────
+# 실행 이미지에는 테스트 소스, 커버리지 출력, 로컬에서 빌드한 wheel이 필요하지 않습니다.
+tests/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/.pytype/
+**/.coverage
+**/.coverage.*
+**/coverage.xml
+**/htmlcov/
+**/.tox/
+**/.nox/
+build/
+dist/
+**/.eggs/
+**/*.egg-info/
+
+# ── 로컬 로그와 개발 데이터 ───────────────────────────────
+# 개발 서버와 에뮬레이터에서 만든 로그, DB, 임시 파일을 제외합니다.
+**/*.log
+**/*.pid
+**/*.sock
+.cache/
+tmp/
+.firebase/
+firebase-export/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
