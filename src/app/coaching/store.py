@@ -24,6 +24,7 @@ from app.coaching.contracts import (
     FeedbackResponse,
 )
 from app.core.config import get_settings
+from app.core.deadline import check_deadline
 from app.core.errors import ApiError, consent_required
 from app.infrastructure.firebase import firestore_client
 
@@ -67,9 +68,18 @@ class CoachingStore:
         # 운영 메타데이터는 별도 비공개 하위 컬렉션에 기록한다.
         self.operations = self.user.collection("aiOperations")
 
-    def transaction(self, fn, *args):
+    def transaction(self, fn, *args, allow_expired=False):
+        def guarded(tx, *values):
+            if not allow_expired:
+                check_deadline()
+            result = fn(tx, *values)
+            # 스레드의 RPC가 끝난 뒤에도 확인해 만료된 작업의 새 커밋을 막는다.
+            if not allow_expired:
+                check_deadline()
+            return result
+
         try:
-            return firestore.transactional(fn)(self.db.transaction(max_attempts=3), *args)
+            return firestore.transactional(guarded)(self.db.transaction(max_attempts=3), *args)
         except ValueError as error:
             # SDK는 충돌 재시도 소진을 ValueError로 감싼다. 입력·코드 오류는 그대로 전달한다.
             if not isinstance(error.__cause__, Aborted):
@@ -119,7 +129,6 @@ class CoachingStore:
                 # 예외를 트랜잭션 바깥에서 발생시켜 failed 상태와 예약 해제를 커밋한다.
                 return timeout_error()
 
-            context = active_context(self.user, tx, request, now)
             rate = self.operations.document("advice-rate")
             rate_data = rate.get(transaction=tx, timeout=3).to_dict() or {}
             window = timedelta(minutes=10)
@@ -129,6 +138,7 @@ class CoachingStore:
                 error.reset_at = requests[0] + window
                 raise error
 
+            context = active_context(self.user, tx, request, now)
             # lease 재선점에서는 기존 예약을 승계한다. 정리 작업이 이미 해제한 경우만 재예약한다.
             if not period_ids:
                 period_ids = usage.reserve(tx, self.user, now)
@@ -188,7 +198,7 @@ class CoachingStore:
                 return retryable
             return False
 
-        return self.transaction(fail_current)
+        return self.transaction(fail_current, allow_expired=True)
 
     def release_abandoned(self, request_id: str, now: datetime) -> None:
         ref = self.coaching.document(request_id)
@@ -231,7 +241,15 @@ class CoachingStore:
                 return timeout_error(record["attemptCount"] < MAX_RETRIES)
 
             entries = usage.read_usage(tx, self.user, record["usagePeriods"])
-            summary = usage.settle(tx, entries, now, generated=result)
+            # 자정·월말 경계에도 현재 기간을 쓰기 전에 읽어 응답 한도를 계산한다.
+            current_ids = [p[0] for p in usage.periods(now)]
+            entries_by_id = {entry.id: entry for entry in entries}
+            missing_ids = [period_id for period_id in current_ids if period_id not in entries_by_id]
+            for entry in usage.read_usage(tx, self.user, missing_ids):
+                entries_by_id[entry.id] = entry
+            current_entries = [entries_by_id[period_id] for period_id in current_ids]
+            usage.settle(tx, entries, now, generated=result)
+            summary = usage.current_summary(current_entries, entries, now, generated=result)
             charged = result.provider != "rule"
             response = AdviceResponse(
                 **result.advice.model_dump(),

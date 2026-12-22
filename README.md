@@ -77,6 +77,7 @@ jireummak-backend/
 │   ├── api/
 │   │   ├── routes.py              # 동의·코칭·피드백·삭제 API
 │   │   ├── dependencies.py        # Firebase 인증과 X-Request-Id 검증
+│   │   ├── middleware.py          # 공통 오류 처리와 코칭 요청 전체 마감
 │   │   └── error_responses.py     # 공통 HTTP 오류 형식
 │   ├── coaching/
 │   │   ├── contracts.py           # 요청·응답 스키마
@@ -87,7 +88,7 @@ jireummak-backend/
 │   │       ├── graph.py           # Jev 라우팅 및 OpenAI → Claude → 규칙 응답
 │   │       ├── runtime.py         # 제공자별 장애 차단과 호출·토큰·비용 계측
 │   │       └── guardrails.py      # 개인정보 마스킹과 입력·출력 검증
-│   ├── core/                      # 환경 설정과 공통 오류
+│   ├── core/                      # 환경 설정·공통 오류·요청 마감 상태(deadline.py)
 │   ├── infrastructure/            # Firebase Admin·Firestore 클라이언트 연결
 │   ├── jobs/
 │   │   ├── account_cleanup.py     # 탈퇴 계정과 연관 데이터 정리
@@ -140,6 +141,8 @@ AI 제공자 키를 비워 두면 기본 규칙 응답으로 테스트할 수 �
 
 라우팅은 [Jev Decision API](https://thejevai.com/docs), 폴백은 [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create)를 사용합니다. Jev 호출은 최대 2초, OpenAI와 Claude 호출은 각각 최대 10초입니다. 코칭 API 전체 응답 예산은 25초이며, Cloud Run과 Flutter의 요청 타임아웃은 30초로 설정합니다.
 
+코칭 요청은 ASGI 미들웨어에서 인증·선점·모델 호출·완료 저장까지 같은 마감 시각을 공유합니다. 기한이 지나면 모델 작업을 취소하고 `504 PROVIDER_TIMEOUT`을 반환합니다. Firestore 작업은 트랜잭션 시작과 커밋 직전에 마감을 확인해 늦게 끝난 스레드의 새 저장을 차단합니다. 선점된 요청은 응답 후 최대 3초 동안 실패 상태와 사용량 예약을 정리하며, 정리 실패는 60초 lease 복구 경로로 처리합니다. 이미 서버로 전송된 커밋 RPC는 취소를 보장할 수 없으므로 응답 유실·타임아웃 후에는 같은 요청 ID와 본문으로 재시도해 저장 결과를 확인합니다.
+
 ### 3. 서버 실행
 
 ```bash
@@ -161,6 +164,8 @@ docker run --rm -p 127.0.0.1:8081:8080 jireummak-backend
 
 `http://127.0.0.1:8081/health`는 외부 자격증명 없이 확인할 수 있습니다.
 AI 기능까지 실행할 때는 필요한 환경 변수와 Firebase 인증을 컨테이너 실행 환경에 제공합니다.
+
+Docker는 `uv==0.12.5`와 `uv sync --locked --no-dev --no-editable`로 `uv.lock`의 런타임 의존성을 설치합니다. 프로젝트 정의와 잠금 파일이 어긋나면 빌드를 실패시키며, 컨테이너는 `/app/.venv/bin`의 실행 파일을 사용합니다. `.gcloudignore`도 `uv.lock`을 업로드에 포함하므로 로컬 Docker와 Cloud Build가 같은 잠금 파일을 사용합니다.
 
 ### 4. Swagger로 처음 테스트하기
 
@@ -266,6 +271,7 @@ Swagger에서 `POST /v1/agent/feedback`을 열고 Firebase ID Token으로 인증
 - 제공자·모델별 연속 실패 `AI_CIRCUIT_FAILURES=3`회 후 `AI_CIRCUIT_COOLDOWN_SECONDS=60`초 동안 호출을 건너뛰고 폴백합니다. 시간이 지나면 복구 확인 한 건만 허용합니다. 상태는 프로세스 메모리에 있으므로 인스턴스 간 공유되지 않으며 재시작하면 초기화됩니다.
 - Jev·OpenAI·Claude의 각 시도마다 제공자·모델·결과·지연·관측 토큰을 INFO 로그에 남깁니다. 원문·UID·인증 값은 포함하지 않습니다. 스키마 오류·출력 거절로 버린 응답도 관측 토큰을 유지합니다. 모델 결과가 완료 저장되면 `aiCoaching.providerCalls`에도 기록합니다.
 - `AI_PROVIDER_PRICES`에 실제 계약 단가를 입력하면 `estimatedCostUsd`를 계산합니다. 단가 또는 토큰을 알 수 없으면 `null`입니다. 이 운영 지표는 최종 저장된 답변만 차감하는 사용자 usage와 별도로 관리합니다.
+- 제공자 응답에 사용량이 없거나 일부만 있으면 해당 토큰은 `null`, `tokensKnown`은 `false`로 기록합니다. 토큰 단가 기반 비용도 `null`로 유지합니다. 실제로 입력·출력 토큰이 모두 `0`인 응답은 알려진 사용량으로 구분합니다. usage의 누적 토큰에는 관측한 값만 더하며, 호출당 고정 단가가 설정된 제공자는 토큰 정보 없이도 그 고정 비용을 계산할 수 있습니다.
 
 아래는 환경 변수의 구조를 보여주는 임의 단가 예시입니다. 실제 요금은 사용하는 계약 단가로 설정합니다.
 
@@ -292,7 +298,11 @@ API 실행 계정은 토큰 철회·비활성화 확인을 위해 `firebaseauth.
 
 - `aiConsent`는 매 요청과 저장 직전에 확인합니다. 처리 선점에는 60초 lease와 최대 2회 재처리를 적용합니다. 선점 토큰이 바뀌거나 기록이 삭제되면 이전 실행의 결과는 저장되지 않습니다.
 - 서울 기준 일·월 사용량을 같은 Firestore 트랜잭션에서 예약하고 정산합니다. 정상 저장된 OpenAI·Claude 응답만 사용량을 차감하며, 규칙 응답·삭제·철회·방치된 lease는 예약을 해제합니다. 사용자별 10분 10회 제한은 Firestore 운영 문서로 관리합니다.
+- 자정·월 경계를 넘긴 요청의 정산은 예약한 원래 기간에 반영하고, 새 응답의 남은 횟수와 초기화 시각은 완료 시점의 서울 일·월 기준으로 표시합니다. 사용량 문서에는 DB 설계서의 `documentId`를 저장하며 기존 문서도 다음 예약·정산 시 보완합니다. 완료 요청 재생은 저장된 응답을 유지합니다.
+- 빈도 제한은 동의·동일 요청 확인 후 구매 이력 조회 전에 검사합니다. 제한된 새 요청은 이력 조회나 답변 문서·사용량 예약을 생성하지 않습니다.
 - 백엔드에서 검증하는 규칙·인덱스 원본은 `deploy/firestore.rules`, `deploy/firestore.indexes.json`입니다. `firebase.json`이 두 파일을 참조합니다. 게시물은 작성자만 내용 수정 가능하며 좋아요는 본인 UID의 정확한 ±1 변경만 허용합니다. 모바일 저장소의 기존 규칙은 별도 파일이므로 향후 적용 시 이 원본과 배포 경로를 일치시킵니다.
+- Firestore Rules는 보류 항목의 필수 필드·금액·상태 전이·72시간 기한·연장 횟수와 목표 금액의 정수·음수 여부를 검증합니다. 생성·시작 시각은 수정할 수 없고 완료 결정을 다시 대기 상태로 되돌릴 수 없습니다. 게시물 생성은 `likedBy: []`, `likesCount: 0`만 허용하며 생성 시각 수정도 차단합니다. 새 클라이언트 타임스탬프는 서버 시각보다 최대 1분 앞선 값까지 허용합니다.
+- 기존 Flutter 데이터 호환을 위해 `startedAt`·`expiresAt`·`decision`·`extendedCount`가 모두 없는 보류 항목에는 기존 `waiting/purchased/passed/cancelled` 상태와 선택 가격을 허용합니다. 기존의 정수 값 double 가격도 유지하며 소수 금액·음수는 거절합니다. 새 스키마와 기존 스키마 사이의 직접 전환은 Rules에서 차단하므로 전환은 별도 관리자 마이그레이션으로 처리합니다. 클라우드 Rules 적용은 배포 단계에서 진행합니다.
 - Firestore에서 `aiCoaching`, `aiFeedback`, `usage`, `aiOperations`, `accountDeletionJobs` 그룹의 `retentionExpiresAt` TTL을 설정합니다. 코칭·피드백·탈퇴 작업 기록 보관 정책은 90일이고 사용량은 기간 종료 후 13개월입니다. 탈퇴 시 사용량을 포함한 사용자 데이터는 즉시 정리합니다. 코드가 타임스탬프를 기록하므로 자동 삭제는 Firestore의 TTL 설정이 필요합니다.
 - Cloud Run Job 명령은 `python -m app.jobs.maintenance`입니다. 기존 `python -m app.maintenance`도 같은 작업을 실행합니다. 인덱스를 적용한 뒤 Cloud Scheduler에서 15분 간격으로 실행하도록 구성합니다. Job은 만료 보류 항목과 기한이 지난 AI lease를 각 실행 최대 500건 처리합니다. 기존 데이터의 만료는 API가 `createdAt + 72시간`으로 판단합니다.
 - 답변 JSON Schema는 `Advice.model_json_schema()`와 Swagger에서 확인할 수 있습니다. 구조나 제한을 바꾸면 저장소의 `SCHEMA_VERSION`도 갱신합니다. 운영 로그에는 질문이나 답변 원문을 남기지 않습니다.
@@ -379,10 +389,17 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | P1 모델 장애 대체와 개인정보 필터 | `test_p1_rule_fallback_uses_task_and_sends_only_approved_context` |
 | P1 입력 가드레일 | `test_p1_rejects_unsafe_question_before_storage` |
 | 최근 100건 집계·대기 카테고리 분리 | `test_p1_history_is_bounded_and_aggregated` |
+| 보류 항목·저축 목표 필드 검증, 상태·시각 보호, 게시물 초기 좋아요 | `test_rules.py` |
+| 모델 취소와 저장 전·트랜잭션 중 타임아웃, 예약 해제 | `test_deadline_cancels_generation_and_releases_usage`, `test_deadline_blocks_late_storage_worker` |
+| 서울 자정·월 경계 한도와 사용량 문서 ID 보완 | `test_current_quota_after_day_or_month_rollover`, `test_usage_document_id_is_added_to_legacy_usage_on_settle` |
+| 빈도 제한 요청의 구매 이력 조회 방지 | `test_rate_limited_requests_skip_history_reads` |
+| 제공자 사용량 누락·부분 누락과 실제 0 토큰의 구분 | `test_missing_usage_is_distinct_from_actual_zero` |
 
 리뷰 회귀 테스트는 P1 결정 사유·금액·이전 질문, 100건 이후 부분 삭제·재시도, 작성자·좋아요 Rules, 탈퇴 중간 실패·재실행과 토큰 거절, 동일 요청 동시 선점·lease 소진·빈도 제한, 만료 작업을 검증합니다. `test_providers.py`는 Jev 응답 파싱·신뢰도·타임아웃, OpenAI 스키마 오류·토큰 보존, 모델 장애 폴백·비용 계산, Circuit Breaker 복구를 검증합니다. 외부 AI 응답에는 모의 데이터를 사용합니다.
 
-로컬 Auth·Firestore 에뮬레이터의 최종 실행 결과는 `57 passed`입니다. Ruff 검사·포맷 검사·`git diff --check`도 통과했습니다. 테스트에는 백엔드의 `firebase.json`과 `deploy/firestore.rules`를 사용했습니다.
+로컬 Auth·Firestore 에뮬레이터의 최종 실행 결과는 `82 passed`입니다. Ruff 검사·포맷 검사·`git diff --check`도 통과했습니다. 테스트에는 백엔드의 `firebase.json`과 `deploy/firestore.rules`를 사용했습니다.
+
+잠금 파일을 사용하는 Docker 이미지 빌드, 컨테이너 기본 실행 명령의 `/health` 정상 응답, 컨테이너 내부 `uv pip check --python /app/.venv/bin/python`의 런타임 패키지 80개 호환성 검사를 확인했습니다. 클라우드 배포와 Rules 적용은 수행하지 않았습니다.
 
 ## 개발 변경 기록
 

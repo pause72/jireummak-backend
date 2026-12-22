@@ -61,10 +61,14 @@ class CircuitBreaker:
 breaker = CircuitBreaker()
 
 
-def record_tokens(tokens_in: int, tokens_out: int):
+def record_tokens(tokens_in: int | None, tokens_out: int | None):
     record = current_call.get()
     if record is not None:
-        record.update(tokenInput=tokens_in, tokenOutput=tokens_out, tokensKnown=True)
+        record.update(
+            tokenInput=tokens_in,
+            tokenOutput=tokens_out,
+            tokensKnown=tokens_in is not None and tokens_out is not None,
+        )
 
 
 async def invoke(provider: str, model: str, callback, *args):
@@ -73,8 +77,8 @@ async def invoke(provider: str, model: str, callback, *args):
         "provider": provider,
         "model": model,
         "outcome": "skipped",
-        "tokenInput": 0,
-        "tokenOutput": 0,
+        "tokenInput": None,
+        "tokenOutput": None,
         "tokensKnown": False,
     }
     started = monotonic()
@@ -109,8 +113,8 @@ async def invoke(provider: str, model: str, callback, *args):
         ):
             record["estimatedCostUsd"] = round(
                 prices.per_call_usd
-                + record["tokenInput"] * prices.input_per_million / 1_000_000
-                + record["tokenOutput"] * prices.output_per_million / 1_000_000,
+                + (record["tokenInput"] or 0) * prices.input_per_million / 1_000_000
+                + (record["tokenOutput"] or 0) * prices.output_per_million / 1_000_000,
                 10,
             )
         current_call.reset(token)

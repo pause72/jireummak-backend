@@ -22,6 +22,7 @@ from app.coaching.contracts import (
     FeedbackResponse,
 )
 from app.coaching.store import CoachingStore
+from app.core.deadline import check_deadline, current_deadline
 from app.core.errors import ApiError
 
 logger = logging.getLogger(__name__)
@@ -89,10 +90,16 @@ async def advice(body: AdviceRequest, uid: UserId, key: RequestId) -> AdviceResp
 
     # 동기 Firestore 호출은 스레드에서 실행한다.
     store = await run_in_threadpool(CoachingStore, uid)
+    check_deadline()
     claim = await run_in_threadpool(store.claim, key, body)
     if isinstance(claim, AdviceResponse):
         # 완료된 요청에는 저장된 답변을 반환한다.
         return claim
+
+    deadline = current_deadline.get()
+    if deadline is not None:
+        deadline.cleanup = lambda: store.fail(key, claim.token, "PROVIDER_TIMEOUT")
+    check_deadline()
 
     # 트랜잭션은 재시도될 수 있으므로 네트워크 모델 호출을 트랜잭션 밖에서 수행한다.
     try:
@@ -107,6 +114,7 @@ async def advice(body: AdviceRequest, uid: UserId, key: RequestId) -> AdviceResp
         await record_failure(store, key, claim.token, "INTERNAL_ERROR")
         raise
     # 저장 직전에 요청 상태와 동의를 다시 확인한다.
+    check_deadline()
     return await run_in_threadpool(store.finish, key, claim.token, result)
 
 

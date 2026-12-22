@@ -8,13 +8,83 @@ service cloud.firestore {
       return request.auth != null
         && !exists(/databases/$(database)/documents/accountDeletionJobs/$(request.auth.uid));
     }
+    function money(value) {
+      // 기존 Flutter가 기록한 정수 금액 double도 허용한다.
+      return value is number && value >= 0 && value <= 1000000000000 && value == int(value);
+    }
+    function stableTime(field) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null);
+    }
+    function optionalText(data, field) {
+      return data.get(field, null) == null || data[field] is string;
+    }
+    function legacyWish(data) {
+      return !data.keys().hasAny(['startedAt', 'expiresAt', 'decision', 'extendedCount']);
+    }
+    function validWish(data) {
+      let legacy = legacyWish(data);
+      return data.keys().hasAll(['name', 'createdAt', 'status'])
+        && data.name is string && data.name.size() > 0
+        && data.createdAt is timestamp && data.createdAt <= request.time + duration.value(1, 'm')
+        && (money(data.get('price', 0)) || (legacy && data.get('price', null) == null))
+        && optionalText(data, 'reason') && optionalText(data, 'category')
+        && (legacy
+          ? data.status in ['waiting', 'purchased', 'passed', 'cancelled']
+          : (data.keys().hasAll(['price', 'reason', 'startedAt', 'expiresAt', 'decision', 'extendedCount'])
+            && data.reason is string && data.startedAt is timestamp && data.expiresAt is timestamp
+            && data.startedAt >= data.createdAt
+            && data.startedAt <= request.time + duration.value(1, 'm')
+            && data.expiresAt > data.startedAt
+            && data.extendedCount is int && data.extendedCount >= 0
+            && data.status in ['waiting', 'decided', 'expired']
+            && (data.status == 'decided'
+              ? (data.decision in ['purchased', 'skipped'] && data.decidedAt is timestamp
+                && data.decidedAt >= data.createdAt
+                && data.decidedAt <= request.time + duration.value(1, 'm'))
+              : (data.decision == null && data.get('decidedAt', null) == null))
+            && (data.status != 'expired' || data.expiresAt <= request.time)));
+    }
+    function wishTransition() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return stableTime('createdAt') && stableTime('startedAt')
+        && (legacyWish(before) && legacyWish(after)
+          ? (after.status == before.status || (before.status == 'waiting'
+              && after.status in ['purchased', 'passed', 'cancelled']
+              && after.decidedAt is timestamp && after.decidedAt >= before.createdAt
+              && after.decidedAt <= request.time + duration.value(1, 'm')))
+            && (before.status == 'waiting' || stableTime('decidedAt'))
+          : (!legacyWish(before) && !legacyWish(after)
+            && (after.status == before.status
+              || (before.status in ['waiting', 'expired'] && after.status == 'decided')
+              || (before.status == 'waiting' && after.status == 'expired'))
+            && (before.status != 'decided'
+              || (after.decision == before.decision && stableTime('decidedAt')))
+            && ((after.expiresAt == before.expiresAt && after.extendedCount == before.extendedCount)
+              || (before.status == 'waiting' && after.status == 'waiting'
+                && before.expiresAt > request.time && after.expiresAt > before.expiresAt
+                && after.expiresAt <= request.time + duration.value(72, 'h')
+                && after.extendedCount == before.extendedCount + 1))));
+    }
+    function validGoal(data) {
+      return data.keys().hasAll(['title', 'targetAmount', 'currentAmount', 'createdAt'])
+        && data.title is string && data.title.size() > 0 && data.createdAt is timestamp
+        && data.targetAmount is int && data.targetAmount >= 0
+        && data.currentAmount is int && data.currentAmount >= 0;
+    }
     match /posts/{postId} {
       allow read: if true;
-      allow create: if active() && request.resource.data.uid == request.auth.uid;
+      allow create: if active() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.content is string && request.resource.data.content.size() > 0
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.createdAt <= request.time + duration.value(1, 'm')
+        && request.resource.data.likedBy == [] && request.resource.data.likesCount == 0;
       allow delete: if active() && owner(resource.data.uid);
       allow update: if active() && (
         (owner(resource.data.uid)
           && request.resource.data.uid == resource.data.uid
+          && stableTime('createdAt')
+          && request.resource.data.content is string && request.resource.data.content.size() > 0
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['likedBy', 'likesCount']))
         || validLike());
       function validLike() {
@@ -42,8 +112,23 @@ service cloud.firestore {
       match /aiFeedback/{id} { allow read: if owner(uid); allow write: if false; }
       match /usage/{id} { allow read, write: if false; }
       match /aiOperations/{id} { allow read, write: if false; }
-      match /wishItems/{id} { allow read: if owner(uid); allow write: if active() && owner(uid); }
-      match /savingsGoals/{id} { allow read: if owner(uid); allow write: if active() && owner(uid); }
+      match /wishItems/{id} {
+        allow read: if owner(uid);
+        allow create: if active() && owner(uid) && validWish(request.resource.data)
+          && request.resource.data.status == 'waiting'
+          && (legacyWish(request.resource.data)
+            || (request.resource.data.extendedCount == 0
+              && request.resource.data.expiresAt == request.resource.data.startedAt + duration.value(72, 'h')));
+        allow update: if active() && owner(uid) && validWish(request.resource.data) && wishTransition();
+        allow delete: if active() && owner(uid);
+      }
+      match /savingsGoals/{id} {
+        allow read: if owner(uid);
+        allow create: if active() && owner(uid) && validGoal(request.resource.data)
+          && request.resource.data.createdAt <= request.time + duration.value(1, 'm');
+        allow update: if active() && owner(uid) && validGoal(request.resource.data) && stableTime('createdAt');
+        allow delete: if active() && owner(uid);
+      }
     }
     match /nicknames/{nickname} {
       allow get: if request.auth != null;

@@ -204,3 +204,47 @@ def test_claude_http_schema_validation_and_token_record(monkeypatch, provider_ru
     assert attempt["tokenInput"] == 7
     assert attempt["tokenOutput"] == 8
     assert attempt["outcome"] == ("succeeded" if valid else "failed")
+
+
+@pytest.mark.parametrize(
+    "usage,known",
+    [
+        (None, False),
+        ({}, False),
+        ({"input_tokens": 0}, False),
+        ({"input_tokens": 0, "output_tokens": 0}, True),
+    ],
+)
+def test_missing_usage_is_distinct_from_actual_zero(monkeypatch, provider_runtime, usage, known):
+    from app.core.config import ProviderPrice
+
+    provider_runtime.openai_api_key = SecretStr("fake-key")
+    provider_runtime.ai_provider_prices = {
+        "openai:mock": ProviderPrice(input_per_million=1, output_per_million=2)
+    }
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def with_structured_output(self, *args, **kwargs):
+            return self
+
+        async def ainvoke(self, messages):
+            return {
+                "parsed": Advice(
+                    summary="구매를 점검해요",
+                    questions=[],
+                    buyReasons=[],
+                    resistReasons=[],
+                    action="기록해요",
+                ),
+                "raw": SimpleNamespace(usage_metadata=usage),
+            }
+
+    monkeypatch.setattr(graph, "ChatOpenAI", FakeOpenAI)
+    response = asyncio.run(graph.generate({"userMessage": "필요할까요?"}))
+    attempt = response.provider_calls[0]
+    assert attempt["tokensKnown"] is known
+    assert attempt["estimatedCostUsd"] == (0 if known else None)
+    assert attempt["tokenOutput"] == (0 if known else None)

@@ -59,6 +59,7 @@ def reserve(tx, user, now: datetime) -> list[str]:
         tx.set(
             snapshot.reference,
             {
+                "documentId": period_id,
                 "uid": user.id,
                 "periodId": period_id,
                 "periodType": kind,
@@ -96,6 +97,7 @@ def settle(tx, entries: list, now: datetime, *, generated=None) -> UsageSummary 
         reservations = data["reservationCount"] - 1
         successes = data["successCount"] + int(charged)
         updates = {
+            "documentId": snapshot.id,
             "reservationCount": reservations,
             "successCount": successes,
             "updatedAt": now,
@@ -107,8 +109,8 @@ def settle(tx, entries: list, now: datetime, *, generated=None) -> UsageSummary 
                     + int("jev_routing_failed" in generated.reasons),
                     "modelFallbackCount": data.get("modelFallbackCount", 0)
                     + int(generated.provider != "openai"),
-                    "tokenInput": data.get("tokenInput", 0) + generated.token_input,
-                    "tokenOutput": data.get("tokenOutput", 0) + generated.token_output,
+                    "tokenInput": data.get("tokenInput", 0) + (generated.token_input or 0),
+                    "tokenOutput": data.get("tokenOutput", 0) + (generated.token_output or 0),
                 }
             )
         tx.update(snapshot.reference, updates)
@@ -121,4 +123,30 @@ def settle(tx, entries: list, now: datetime, *, generated=None) -> UsageSummary 
         monthlyRemaining=remaining[1],
         dailyResetAt=resets[0],
         monthlyResetAt=resets[1],
+    )
+
+
+def current_summary(current_entries: list, settled_entries: list, now: datetime, *, generated):
+    """원래 기간의 예약을 정산한 뒤 완료 시점의 현재 한도를 표시한다."""
+    settings = get_settings()
+    settled_ids = {entry.id for entry in settled_entries}
+    remaining = []
+    definitions = periods(now)
+    for snapshot, limit in zip(
+        current_entries, (settings.ai_daily_limit, settings.ai_monthly_limit), strict=True
+    ):
+        data = snapshot.to_dict() or {}
+        reservations = data.get("reservationCount", 0)
+        successes = data.get("successCount", 0)
+        if snapshot.id in settled_ids:
+            reservations -= 1
+            successes += int(generated.provider != "rule")
+        remaining.append(
+            max(0, limit - successes - reservations) if settings.ai_quota_enabled else None
+        )
+    return UsageSummary(
+        dailyRemaining=remaining[0],
+        monthlyRemaining=remaining[1],
+        dailyResetAt=definitions[0][2],
+        monthlyResetAt=definitions[1][2],
     )

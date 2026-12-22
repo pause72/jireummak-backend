@@ -44,8 +44,8 @@ class GeneratedAdvice:
     provider: Provider
     model: str | None
     reasons: list[FallbackReason]
-    token_input: int = 0
-    token_output: int = 0
+    token_input: int | None = 0
+    token_output: int | None = 0
     provider_calls: list[dict] = field(default_factory=list)
 
 
@@ -123,7 +123,7 @@ async def route(state: State) -> dict:
     return {"agent": rule_route(context), "clarify": False, "reasons": ["jev_routing_failed"]}
 
 
-async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int, int]:
+async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int | None, int | None]:
     settings = get_settings()
     if not settings.openai_api_key.get_secret_value():
         raise ProviderUnavailable
@@ -142,17 +142,17 @@ async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int, in
             ]
         )
     usage = result["raw"].usage_metadata or {}
-    runtime.record_tokens(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
+    runtime.record_tokens(usage.get("input_tokens"), usage.get("output_tokens"))
     advice = Advice.model_validate(result["parsed"])
     return (
         advice,
         settings.openai_model,
-        usage.get("input_tokens", 0),
-        usage.get("output_tokens", 0),
+        usage.get("input_tokens"),
+        usage.get("output_tokens"),
     )
 
 
-async def claude_advice(prompt: str, context: str) -> tuple[Advice, str, int, int]:
+async def claude_advice(prompt: str, context: str) -> tuple[Advice, str, int | None, int | None]:
     settings = get_settings()
     if not settings.anthropic_api_key.get_secret_value() or not settings.anthropic_model:
         raise ProviderUnavailable
@@ -180,8 +180,8 @@ async def claude_advice(prompt: str, context: str) -> tuple[Advice, str, int, in
         )
         response.raise_for_status()
         data = response.json()
-    usage = data.get("usage", {})
-    runtime.record_tokens(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
+    usage = data.get("usage") or {}
+    runtime.record_tokens(usage.get("input_tokens"), usage.get("output_tokens"))
     payload = next(
         (block["input"] for block in data["content"] if block.get("name") == "submit_advice"),
         None,
@@ -189,8 +189,8 @@ async def claude_advice(prompt: str, context: str) -> tuple[Advice, str, int, in
     return (
         Advice.model_validate(payload),
         settings.anthropic_model,
-        usage.get("input_tokens", 0),
-        usage.get("output_tokens", 0),
+        usage.get("input_tokens"),
+        usage.get("output_tokens"),
     )
 
 

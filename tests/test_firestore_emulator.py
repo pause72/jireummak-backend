@@ -2,8 +2,10 @@
 
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from uuid import uuid4
 
 import httpx
@@ -16,6 +18,7 @@ from google.cloud.firestore_v1.aggregation import AggregationQuery
 from google.cloud.firestore_v1.query import Query
 from google.cloud.firestore_v1.transaction import Transaction
 
+from app.coaching import store as store_module
 from app.coaching.agents import graph
 from app.coaching.contracts import Advice, AdviceRequest, ConsentRequest
 from app.coaching.store import CoachingStore
@@ -844,3 +847,184 @@ def test_delete_reports_inexact_count_when_reads_and_count_fail(local_firebase, 
     assert response.status_code == 207
     assert response.json()["error"]["failedCount"] == 1
     assert response.json()["error"]["failedCountExact"] is False
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        datetime(2026, 12, 22, 14, 59, 59, tzinfo=UTC),
+        datetime(2026, 12, 31, 14, 59, 59, tzinfo=UTC),
+    ],
+)
+def test_current_quota_after_day_or_month_rollover(local_firebase, monkeypatch, boundary):
+    _, ref, _, _, _ = local_firebase
+    clock = [boundary]
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+
+    monkeypatch.setattr(store_module, "datetime", FrozenDateTime)
+    store = CoachingStore(ref.id)
+    store.set_consent(str(uuid4()), ConsentRequest(status="granted", policyVersion="1.0"))
+    ref.collection("wishItems").document("sample").set({"status": "waiting", "createdAt": boundary})
+    body = AdviceRequest(adviceType="coaching", wishItemId="sample", userMessage="필요할까?")
+    key = str(uuid4())
+    claimed = store.claim(key, body)
+    old_periods = periods(clock[0])
+    clock[0] += timedelta(seconds=2)
+    reply = store.finish(key, claimed.token, result())
+    assert reply.usage.dailyResetAt > clock[0]
+    assert reply.usage.monthlyResetAt > clock[0]
+    assert reply.usage.dailyRemaining == 1
+    assert reply.usage.monthlyRemaining == (10 if boundary.day == 31 else 9)
+    for period_id, _, _ in old_periods:
+        usage_doc = ref.collection("usage").document(period_id).get().to_dict()
+        assert usage_doc["successCount"] == 1
+        assert usage_doc["reservationCount"] == 0
+        assert usage_doc["documentId"] == period_id
+    assert store.claim(str(uuid4()), body).token
+
+
+def test_rate_limited_requests_skip_history_reads(local_firebase, monkeypatch):
+    _, ref, _, _, _ = local_firebase
+    store = CoachingStore(ref.id)
+    store.set_consent(str(uuid4()), ConsentRequest(status="granted", policyVersion="1.0"))
+    ref.collection("aiOperations").document("advice-rate").set(
+        {"timestamps": [datetime.now(UTC)] * 10}
+    )
+
+    def history_read(*args, **kwargs):
+        pytest.fail("빈도 제한 요청에서 이력을 조회하면 안 됩니다.")
+
+    monkeypatch.setattr(store_module, "active_context", history_read)
+    for advice_type in ("insight", "question_recommendation"):
+        with pytest.raises(ApiError, match="RATE_LIMITED"):
+            store.claim(str(uuid4()), AdviceRequest(adviceType=advice_type))
+    assert not list(ref.collection("aiCoaching").stream())
+    assert not list(ref.collection("usage").stream())
+
+
+def test_deadline_cancels_generation_and_releases_usage(local_firebase, monkeypatch):
+    client, ref, user, _, _ = local_firebase
+    store = CoachingStore(ref.id)
+    store.set_consent(str(uuid4()), ConsentRequest(status="granted", policyVersion="1.0"))
+    ref.collection("wishItems").document("sample").set(
+        {"status": "waiting", "createdAt": datetime.now(UTC)}
+    )
+    monkeypatch.setattr("app.api.middleware.ADVICE_TIMEOUT_SECONDS", 0.3)
+    cancelled = []
+
+    async def slow(context):
+        import asyncio
+
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        pytest.fail("만료된 모델 작업이 끝까지 실행됐습니다.")
+
+    monkeypatch.setattr(graph, "generate", slow)
+    key = str(uuid4())
+    reply = client.post(
+        "/v1/agent/advice",
+        headers=headers(user, key),
+        json={"adviceType": "coaching", "wishItemId": "sample", "userMessage": "필요할까?"},
+    )
+    assert reply.status_code == 504
+    assert cancelled == [True]
+    saved = ref.collection("aiCoaching").document(key).get().to_dict()
+    assert saved["status"] == "failed"
+    assert saved["errorCode"] == "PROVIDER_TIMEOUT"
+    assert saved["usageCharged"] is False
+    assert (
+        ref.collection("usage")
+        .document(periods(datetime.now(UTC))[0][0])
+        .get()
+        .to_dict()["reservationCount"]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("stage", ["claim", "finish"])
+@pytest.mark.parametrize("inside_transaction", [False, True])
+def test_deadline_blocks_late_storage_worker(
+    local_firebase, monkeypatch, stage, inside_transaction
+):
+    client, ref, user, _, _ = local_firebase
+    store = CoachingStore(ref.id)
+    store.set_consent(str(uuid4()), ConsentRequest(status="granted", policyVersion="1.0"))
+    now = datetime.now(UTC)
+    ref.collection("wishItems").document("sample").set({"status": "waiting", "createdAt": now})
+    monkeypatch.setattr("app.api.middleware.ADVICE_TIMEOUT_SECONDS", 0.3)
+    finished = Event()
+    original = getattr(CoachingStore, stage)
+
+    if inside_transaction:
+        target = store_module if stage == "claim" else store_module.usage
+        method = "active_context" if stage == "claim" else "settle"
+        original_step = getattr(target, method)
+
+        def delayed_step(*args, **kwargs):
+            value = original_step(*args, **kwargs)
+            time.sleep(0.5)
+            return value
+
+        monkeypatch.setattr(target, method, delayed_step)
+
+    def delayed(self, *args):
+        try:
+            if not inside_transaction:
+                time.sleep(0.5)
+            return original(self, *args)
+        finally:
+            finished.set()
+
+    async def generate(context):
+        return result()
+
+    monkeypatch.setattr(CoachingStore, stage, delayed)
+    monkeypatch.setattr(graph, "generate", generate)
+    key = str(uuid4())
+    reply = client.post(
+        "/v1/agent/advice",
+        headers=headers(user, key),
+        json={"adviceType": "coaching", "wishItemId": "sample", "userMessage": "필요할까?"},
+    )
+    assert reply.status_code == 504
+    assert finished.wait(5)
+    saved = ref.collection("aiCoaching").document(key).get().to_dict()
+    if stage == "claim":
+        assert saved is None
+        assert not list(ref.collection("usage").stream())
+    else:
+        assert saved["status"] == "failed"
+        assert "advice" not in saved
+        assert (
+            ref.collection("usage").document(periods(now)[0][0]).get().to_dict()["reservationCount"]
+            == 0
+        )
+
+
+def test_usage_document_id_is_added_to_legacy_usage_on_settle(local_firebase):
+    _, ref, _, _, _ = local_firebase
+    store = CoachingStore(ref.id)
+    store.set_consent(str(uuid4()), ConsentRequest(status="granted", policyVersion="1.0"))
+    now = datetime.now(UTC)
+    ref.collection("wishItems").document("sample").set({"status": "waiting", "createdAt": now})
+    key = str(uuid4())
+    claimed = store.claim(
+        key, AdviceRequest(adviceType="coaching", wishItemId="sample", userMessage="필요할까?")
+    )
+    for period_id, _, _ in periods(now):
+        document = ref.collection("usage").document(period_id)
+        data = document.get().to_dict()
+        data.pop("documentId")
+        document.set(data)
+    store.finish(key, claimed.token, result("rule"))
+    for period_id, _, _ in periods(now):
+        assert (
+            ref.collection("usage").document(period_id).get().to_dict()["documentId"] == period_id
+        )
