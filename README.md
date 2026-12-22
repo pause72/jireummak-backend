@@ -27,6 +27,7 @@
 
 > 지름막은 소비를 막는 앱이 아닙니다. 한 번 더 생각하게 해주는 앱입니다.
 
+
 ## 설계 문서
 
 - [AI Agent 기획서 v2.6](https://kyeongrak.notion.site/AI-Agent-430bf8f41a738013a34bdf0e171f74c0)
