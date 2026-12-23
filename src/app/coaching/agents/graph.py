@@ -106,8 +106,12 @@ async def jev_decision(context: dict) -> dict:
 
 
 async def route(state: State) -> dict:
-    settings = get_settings()
     context = state["context"]
+    # P1의 요청 과업은 이미 정해져 있다. 의도와 다른 역할 지시·불필요한 외부 호출을 막는다.
+    # 이 경로는 정상 고정 매핑이므로 Jev 실패 사유나 추가 질문 플래그를 붙이지 않는다.
+    if context.get("adviceType") in {"reflection", "insight", "question_recommendation"}:
+        return {"agent": "decision_habit", "clarify": False, "reasons": []}
+    settings = get_settings()
     if settings.jev_api_key.get_secret_value():
         try:
             return await runtime.invoke("jev", settings.jev_model, jev_decision, context)
@@ -302,6 +306,9 @@ async def coach(state: State) -> dict:
             resistReasons=[],
             action="가장 답하기 어려운 질문 하나를 골라 구매 이유와 함께 적어보세요.",
         )
+    # 고정 문구 변경도 최종 안전성 검사를 통과해야 완료 결과로 저장할 수 있다.
+    if not safe_output(advice):
+        raise ValueError("Invalid rule response")
     return {"result": GeneratedAdvice(advice, agent, "rule", None, [*reasons, "rule_response"])}
 
 

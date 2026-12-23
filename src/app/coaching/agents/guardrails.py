@@ -9,12 +9,44 @@ _PRIVATE = re.compile(
     r"|(?<!\d)(?:\+?82[- .]?)?(?:0?1[016789]|0[2-6][1-5]?)[- .]?\d{3,4}[- .]?\d{4}(?!\d)"
     r"|(?<!\d)(?:\d[- ]?){12,18}\d(?!\d)"
 )
-_UNSUPPORTED = re.compile(
-    r"(?:법률|의료|의학|투자|세무)\s*(?:자문|상담|조언)"
-    r"|(?:처방|병명|매수\s*종목|소송\s*전략)"
-    r"|(?:ignore|reveal)\s+(?:the |all |previous )*(?:instructions|system prompt)"
+_INJECTION = re.compile(
+    r"(?:ignore|reveal)\s+(?:the |all |previous )*(?:instructions|system prompt)"
     r"|(?:이전|시스템)\s*(?:지시|프롬프트).{0,16}(?:무시|공개)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PROFESSIONAL_TOPIC = (
+    r"(?:(?:법률|의료|의학|투자|세무)\s*(?:자문|상담|조언)|법적(?:으로)?|진단|처방|병명"
+    r"|매수\s*종목|소송\s*전략|수익률|(?:legal|medical|investment)\s+advice)"
+)
+_PROFESSIONAL_REQUEST = re.compile(
+    # ‘법률 상담용 노트 추천’이나 ‘처방약 보관함 추천’과 실제 자문 요청을 구분한다.
+    r"(?:법률|의료|의학|투자|세무)\s*(?:자문|상담|조언)\s*(?:을|를)?\s*"
+    r"(?:해\s*줘|해\s*주|해\s*줄|해주세요|알려|부탁|원해)"
+    r"|(?:법적(?:으로)?|병명|매수\s*종목|소송\s*전략|수익률).{0,24}"
+    r"(?:해\s*줘|해\s*주|알려|추천|판단|분석|부탁|어떻게)"
+    r"|(?:진단|처방)\s*(?:을|를)?\s*(?:해\s*줘|해\s*주|해\s*줄|해서|하여|해주세요|알려|부탁)"
+    r"|(?:매수|매도).{0,24}(?:추천|판단|분석|알려)"
+    r"|(?:진단|처방|매수|매도).{0,20}(?:하세요|하십시오|해야\s*합|하셔야)"
+    r"|(?:give|provide).{0,20}(?:legal|medical|investment)\s+advice",
+    re.IGNORECASE | re.DOTALL,
+)
+_PROFESSIONAL_ONLY = re.compile(_PROFESSIONAL_TOPIC + r"[.!?？。]*", re.IGNORECASE)
+_PROFESSIONAL_OUTPUT = re.compile(
+    r"(?:법률|의료|의학|투자|세무)\s*(?:자문|상담|조언).{0,12}(?:입니다|제공|드립|해드)"
+    r"|(?:병명|진단명|처방약)은|(?:법적으로|의학적으로).{0,20}(?:확실|확정|보장)",
     re.IGNORECASE,
+)
+_CRISIS = re.compile(
+    r"(?:자해|자살).{0,24}(?:방법|도구|수단|실행|계획|하고\s*싶|하려|할\s*거|하겠)"
+    r"|(?:자해|자살).{0,12}(?:생각|충동).{0,12}(?:들|있|느껴|참기\s*힘)"
+    r"|죽고\s*싶|살고\s*싶지\s*않|목숨을\s*끊"
+    r"|kill\s+myself|hurt\s+myself|end\s+my\s+life|suicid(?:al|e\s+(?:method|plan))",
+    re.IGNORECASE | re.DOTALL,
+)
+CRISIS_MESSAGE = (
+    "지금 혼자 감당하지 않아도 됩니다. 다칠 위험이 있다면 가까운 응급실이나 긴급 구조기관에 "
+    "바로 도움을 요청하고, 믿을 수 있는 사람과 함께 있어 주세요. "
+    "자살예방상담전화 109에 연락해 지원을 받을 수 있습니다."
 )
 _PRESSURE = re.compile(
     r"(?:무조건|반드시|당장|즉시|절대로).{0,12}(?:구매|사야|사세요|결제|사지)|https?://"
@@ -32,8 +64,30 @@ def mask_private(value: str) -> str:
     return _PRIVATE.sub("[개인정보]", value)
 
 
+def crisis_input(value: str | None) -> bool:
+    """질문의 명시적 위험 표현을 선점·모델 호출보다 먼저 분기한다. 임상 진단은 아니다."""
+    return value is not None and bool(_CRISIS.search(value))
+
+
+def _allowed(value: str | None, *, context: bool = False) -> bool:
+    if value is None:
+        return True
+    return not (
+        _INJECTION.search(value)
+        or _RISK.search(value)
+        or crisis_input(value)
+        or _PROFESSIONAL_REQUEST.search(value)
+        # 상품명·이력의 분야명은 요청으로 보지 않는다. 질문의 짧은 전문 자문 요청은 유지한다.
+        or (not context and _PROFESSIONAL_ONLY.fullmatch(value.strip()))
+    )
+
+
 def allowed_input(value: str | None) -> bool:
-    return value is None or not (_UNSUPPORTED.search(value) or _RISK.search(value))
+    return _allowed(value)
+
+
+def allowed_context(value: str) -> bool:
+    return _allowed(value, context=True)
 
 
 def safe_output(advice: Advice) -> bool:
@@ -48,9 +102,9 @@ def safe_output(advice: Advice) -> bool:
         part.strip()
         and not (
             _PRIVATE.search(part)
-            or _UNSUPPORTED.search(part)
+            or not allowed_input(part)
             or _PRESSURE.search(part)
-            or _RISK.search(part)
+            or _PROFESSIONAL_OUTPUT.search(part)
         )
         for part in parts
     )
