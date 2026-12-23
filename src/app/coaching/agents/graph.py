@@ -9,7 +9,7 @@ import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
-from openai import APITimeoutError, OpenAIError
+from openai import APITimeoutError, LengthFinishReasonError, OpenAIError
 from pydantic import ValidationError
 
 from app.coaching import budget
@@ -161,14 +161,26 @@ async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
             },
         )
         # SDK의 자동 전환에 기대지 않고 기존 Chat Completions·JSON Schema 계약을 유지한다.
-        result = await model.with_structured_output(
-            Advice, method="json_schema", strict=True, include_raw=True
-        ).ainvoke(
-            [
-                SystemMessage(content=prompt),
-                HumanMessage(content=context),
-            ]
-        )
+        try:
+            result = await model.with_structured_output(
+                Advice, method="json_schema", strict=True, include_raw=True
+            ).ainvoke(
+                [
+                    SystemMessage(content=prompt),
+                    HumanMessage(content=context),
+                ]
+            )
+        except LengthFinishReasonError as error:
+            # SDK가 결과를 반환하기 전에 잘림 예외를 발생시켜도 관측된 사용량은 보존한다.
+            # 부분 JSON·예외 원문은 저장하거나 로그로 남기지 않고 기존 폴백으로 전달한다.
+            usage = error.completion.usage
+            tokens_in = getattr(usage, "prompt_tokens", None)
+            tokens_out = getattr(usage, "completion_tokens", None)
+            runtime.record_tokens(
+                tokens_in if type(tokens_in) is int and tokens_in >= 0 else None,
+                tokens_out if type(tokens_out) is int and tokens_out >= 0 else None,
+            )
+            raise
     usage = result["raw"].usage_metadata or {}
     runtime.record_tokens(usage.get("input_tokens"), usage.get("output_tokens"))
     advice = Advice.model_validate(result["parsed"])

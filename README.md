@@ -150,6 +150,8 @@ flowchart TD
 
 입력 길이·필수값 오류는 `422 INVALID_INPUT`, 입력 안전성 차단은 `422 GUARDRAIL_BLOCKED`입니다. 모델 출력이 스키마·안전성 검사를 통과하지 못하면 OpenAI → Claude → 규칙 응답 순으로 전환합니다. 최종 규칙 응답도 `safe_output()`을 통과한 뒤 `provider=rule`, `usageCharged=false`로 저장합니다. 전체 마감 도달 시에는 규칙 성공으로 바꾸지 않고 `504 PROVIDER_TIMEOUT`으로 실패 처리·예약 해제를 진행합니다.
 
+출력의 `summary`·`action`·`questions`·`buyReasons`·`resistReasons`에서 HTTP(S) 링크를 대소문자 구분 없이 거절합니다. `HTTPS://…`, `HtTpS://…`도 같은 검사와 폴백을 적용합니다. 두 모델의 출력이 모두 거절되면 링크 없는 규칙 응답을 저장하고 사용자 사용량은 차감하지 않습니다. 이미 시도한 외부 호출의 공용 예산 배정액은 기존 정책대로 유지합니다.
+
 ### 위험 질문의 API 계약
 
 인증·요청 ID·본문 검증 후 `userMessage`에서 명시적 위험 표현을 발견하면 일반 구매 입력 수정 문구 대신 고정 안전 안내를 반환합니다. 기존 오류 형식을 유지해 HTTP `422`, `error.code=GUARDRAIL_BLOCKED`, `error.retryable=false`이며 `error.requestId`는 요청 헤더 값입니다. `error.message`에는 가까운 응급실·긴급 구조기관, 믿을 수 있는 사람과 함께 있기, 자살예방상담전화 안내를 담습니다. 클라이언트는 이 메시지를 표시하고 자동 재시도하지 않습니다. 도움 안내 출처: [https://www.129.go.kr/109](https://www.129.go.kr/109?oai_link_source=model_response_hotline).
@@ -439,6 +441,7 @@ Content-Type: application/json
 - `AI_MAX_OUTPUT_TOKENS=700`을 OpenAI·Claude에 공통 적용합니다.
 - 제공자·모델별 연속 실패 `AI_CIRCUIT_FAILURES=3`회 후 `AI_CIRCUIT_COOLDOWN_SECONDS=60`초 동안 호출을 건너뛰고 폴백합니다. 시간이 지나면 복구 확인 한 건만 허용합니다. 상태는 프로세스 메모리에 있으므로 인스턴스 간 공유되지 않으며 재시작하면 초기화됩니다.
 - Jev·OpenAI·Claude의 각 시도마다 제공자·모델·결과·지연·관측 토큰을 INFO 로그에 남깁니다. 원문·UID·인증 값은 포함하지 않습니다. 스키마 오류·출력 거절로 버린 응답도 관측 토큰을 유지합니다. 모델 결과가 완료 저장되면 `aiCoaching.providerCalls`에도 기록합니다.
+- OpenAI 응답이 출력 토큰 한도에 도달해 SDK가 `LengthFinishReasonError`를 발생시켜도, 예외의 완료 객체에 제공된 입력·출력 사용량을 `providerCalls`에 보존합니다. 잘린 응답은 계속 폐기하고 기존 `openai_unavailable` 사유로 Claude → 규칙 응답 폴백을 유지합니다. 부분 JSON이나 예외 원문은 답변·Firestore·운영 로그에 남기지 않습니다.
 - `AI_PROVIDER_PRICES`에 실제 계약 단가를 입력하면 `estimatedCostUsd`를 계산합니다. 단가 또는 토큰을 알 수 없으면 `null`입니다. 이 운영 지표는 최종 저장된 답변만 차감하는 사용자 usage와 별도로 관리합니다.
 - 제공자 응답에 사용량이 없거나 일부만 있으면 해당 토큰은 `null`, `tokensKnown`은 `false`로 기록합니다. 토큰 단가 기반 비용도 `null`로 유지합니다. 실제로 입력·출력 토큰이 모두 `0`인 응답은 알려진 사용량으로 구분합니다. usage의 누적 토큰에는 관측한 값만 더하며, 호출당 고정 단가가 설정된 제공자는 토큰 정보 없이도 그 고정 비용을 계산할 수 있습니다.
 
@@ -626,6 +629,8 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | 재리뷰 1: 복합 부정·별도 위험 문장 차단, 완결된 단순 부정 허용, 네 과업의 저장·예산 미접근 | `test_review_three_fixes.py`의 `test_complex_negation_*`, `test_complete_simple_denials_*` |
 | 재리뷰 2: 탈퇴와 전체 삭제의 준비·완료 경쟁, pending 상태의 운영 기록 차단, 동의 철회 후 삭제 유지 | `test_review_three_fixes.py`의 `test_inflight_ai_deletion_*`, `test_deletion_pending_*`, `test_ai_deletion_still_works_*` |
 | 재리뷰 3: 구버전·동시 호출의 중앙 한도 준수, 거절 시 축소 커밋, 관리자 명령·예상 한도 검증 | `test_review_three_fixes.py`의 예산 관련 테스트 |
+| 출력 링크 대소문자·모든 Advice 필드 차단, 실제 SDK의 출력 거절과 제공자·규칙 폴백 저장 | `test_review_two_fixes.py`의 `test_http_links_*`, `test_sdk_link_*`, `test_link_fallback_*` |
+| 실제 SDK 잘림 예외의 토큰·비용 보존, 사용량 누락·부분 누락·0 구분, 원문 비저장, 공용 예산·응답 재생 | `test_review_two_fixes.py`의 `test_truncated_sdk_*`, `test_actual_sdk_truncation_*` |
 
 리뷰 회귀 테스트는 P1 결정 사유·금액·이전 질문, 100건 이후 부분 삭제·재시도, 작성자·좋아요 Rules, 탈퇴 중간 실패·재실행과 토큰 거절, 동일 요청 동시 선점·lease 소진·빈도 제한, 만료 작업을 검증합니다. `test_providers.py`는 Jev 응답 파싱·신뢰도·타임아웃, OpenAI 스키마 오류·토큰 보존, 모델 장애 폴백·비용 계산, Circuit Breaker 복구를 검증합니다. 외부 AI 응답에는 모의 데이터를 사용합니다.
 
@@ -645,7 +650,9 @@ API, Firestore 필드, 환경 변수, 실행·테스트·배포 절차를 변경
 - 리뷰 5건 반영: 한국어 이메일 경계, 위험 계획·전문 자문 수식어 차단, 예방 구매 오탐, 서버 공용 월간 AI 예산을 수정·구현했습니다. 새 운영 원장은 사용자 API·DB 응답 및 사용량 계약과 분리하고 기존 폴백·오류 코드·상태를 유지합니다. `.env.example`에도 예산·필수 단가 설정을 반영했습니다.
 - 이전 5건 검증: 회귀 테스트 59개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 `274 passed`를 확인했습니다.
 - 재리뷰 3건 반영: 복합 부정의 위험 의도 보존, 삭제 트랜잭션의 탈퇴 재확인, 공용 예산 자동 하향·관리자 증액 분리와 거절 시 하향 커밋을 반영했습니다. 사용자 API·Advice 스키마·동의 철회 후 삭제 정책을 유지하며 기존 `403 FORBIDDEN`을 사용합니다. 공용 예산 증액 CLI와 `.env.example` 설명을 추가했습니다.
-- 최신 검증: 회귀 테스트 40개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `314 passed`**, 건너뜀 0개를 확인했습니다. Ruff 검사·44개 파일 포맷 검사·`git diff --check` 통과. 실제 로컬 탈퇴·삭제 경쟁과 공용 예산 트랜잭션을 검증했으며 외부 AI는 모의 응답으로 대체했습니다. 에뮬레이터는 종료했고 Docker 실행·유료 AI 호출·클라우드 배포는 수행하지 않았습니다.
+- 이전 3건 검증: 회귀 테스트 40개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 `314 passed`를 확인했습니다.
+- 리뷰 2건 반영: 출력 HTTP(S) 링크를 대소문자 구분 없이 차단하고, OpenAI SDK 잘림 예외에서도 제공된 사용량을 보존합니다. 기존 Advice·폴백 사유·최종 제공자에 따른 사용자 차감·공용 예산 정책을 유지합니다. 새 설정이나 API·DB 스키마 변경은 없습니다.
+- 최신 검증: 회귀 테스트 27개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `341 passed`**, 건너뜀 0개를 확인했습니다. 실제 LangChain·OpenAI SDK를 모의 HTTP 전송에 연결해 잘림 예외의 토큰·비용·Firestore 저장·응답 재생과 원문 비저장을 검증했습니다. Ruff 검사·45개 파일 포맷 검사·`git diff --check` 통과. 초기 실행에서 기존 동시성 테스트의 일시적 트랜잭션 재시도 소진을 한 번 관찰했으며, 분리 실행과 최종 전체 재실행에서 통과했습니다. 에뮬레이터는 종료했고 Docker 실행·유료 AI 호출·클라우드 배포는 수행하지 않았습니다.
 - 독립 전문 Agent·자율 협업·출력 변환·외부 사실 검증·P2 기능은 후속 범위입니다. 이번 작업은 백엔드 코드·테스트·문서만 변경합니다.
 
 백엔드의 `.gitignore`는 가상환경, 실제 환경 변수·인증 파일, 테스트 캐시, 빌드 결과물을 제외합니다.
