@@ -173,5 +173,7 @@ service cloud.firestore {
       allow write: if false;
     }
     match /accountDeletionJobs/{uid} { allow read, write: if false; }
+    // 사용자 데이터·삭제 범위와 분리한 서비스 공용 예산 원장이다. Admin SDK만 접근한다.
+    match /aiServiceBudgets/{document=**} { allow read, write: if false; }
   }
 }

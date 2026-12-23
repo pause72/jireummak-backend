@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     ai_circuit_failures: int = Field(default=3, ge=1)
     ai_circuit_cooldown_seconds: int = Field(default=60, ge=1)
     ai_provider_prices: dict[str, ProviderPrice] = Field(default_factory=dict)
+    # 사용자 횟수 한도와 별개로 같은 Firebase 프로젝트의 모든 서버가 공유한다.
+    ai_service_budget_enabled: bool = True
+    ai_service_monthly_budget_usd: float = Field(default=20, ge=0.000001, allow_inf_nan=False)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

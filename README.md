@@ -141,6 +141,7 @@ flowchart TD
 | 입력 형식 | UUID v4, trim·NFC 정규화, 질문 최대 2,000자, 유형별 필수값 검사 | `coaching/contracts.py` |
 | 위험 질문 선분기 | 일반 입력 차단·동의·선점보다 먼저 명시적 자해·자살 위험 표현을 확인하고 고정 안전 안내 반환 | `agents/guardrails.py`의 `crisis_input()`, `api/routes.py` |
 | 입력 안전성 | 전문 진단·법률·투자 판단 요청, 시스템 지시 무시·비밀 공개·위험 요청의 정의된 패턴 차단. 상품·이력의 분야명과 구분 | `agents/guardrails.py`의 `allowed_input()`, `allowed_context()` |
+| 공용 AI 비용 예산 | 같은 Firebase 프로젝트의 월간 원장에서 호출 배정액을 원자적으로 확인·소비. 미설정 단가·예산 소진·원장 장애는 외부 호출 생략 | `coaching/budget.py`, `agents/graph.py` |
 | 개인정보·전송 범위 | 전체 문자열을 NFC 정규화·검사·이메일·전화번호·카드번호 마스킹한 뒤 길이 절단. 허용된 상품명·가격·카테고리·구매 이유·질문과 서버 요청 유형만 모델에 전달 | `coaching/context.py`, `agents/graph.py`의 `generate()` |
 | 과거 기록 | 인사이트·추천 질문에서 위험한 결정 사유·목록 문구·카테고리·이전 질문만 제외. 안전한 건수·금액 집계 유지. 직접 선택한 항목은 엄격 차단 | `coaching/context.py` |
 | 출력 구조 | summary·action 각 500자, 배열 각 최대 5개·요소 각 200자, 필수 필드·타입 검사 | `coaching/contracts.py`의 `Advice` |
@@ -155,9 +156,13 @@ flowchart TD
 
 이 분기는 동의·구매 항목·한도를 조회하지 않고 Jev·OpenAI·Claude 호출, AI 기록·운영 기록 생성, 사용량 예약·차감을 모두 수행하지 않습니다. 새 성공 응답·저장 상태·오류 코드는 추가하지 않았습니다. 유효하지 않은 토큰·본문은 기존 인증·검증 오류를 반환합니다. 현재 전용 안내는 질문 필드에 적용하며, 선택 항목에서 검출된 위험 문구는 일반 `GUARDRAIL_BLOCKED`로 차단합니다.
 
+`내일 자살할 예정이야`, `자해할래` 같은 명시적 계획·의도 표현도 안전 분기로 처리합니다. `자살 예방 도서를 추천해줘`처럼 예방·교육 목적의 구매 문구와 명시적 부정 표현은 검사 사본에서 구분합니다. 메시지 전체를 허용 목록으로 처리하지 않으므로 예방 문구 뒤에 실제 위험 요청이 붙으면 계속 차단합니다.
+
 ### 전문 분야 표현과 과거 문구
 
 `살지 말지 조언해줘`, `허리 쿠션`, `투자라고 생각해서 사고 싶어요`, `법률 상담용 노트`, `처방약 보관함`, `의료 상담 후 필요하다고 느꼈어요`는 허용합니다. `진단해서 추천해줘`, `법적으로 판단해줘`, `수익률을 분석해줘` 같은 명시적 전문 판단 요청과 질문의 단독 `법률 자문`·`투자 자문`은 차단합니다. 일반 출력인 `구매 판단에 참고할 조언이에요`는 불필요한 Claude 폴백을 유발하지 않습니다.
+
+`법률 자문을 상세히 해줘`, `의료 상담 좀 해줘`처럼 요청 사이에 일반 수식어가 있어도 차단합니다. 상담용 노트·처방약 보관함 등 상품 맥락은 계속 허용합니다. 이메일은 `alice@example.com으로`처럼 한국어 조사가 붙어도 마스킹하며, 같은 경계 조건의 모델 출력도 거절하고 다음 제공자로 전환합니다.
 
 과거 결정 사유에 차단 문구가 하나 있어도 인사이트 전체를 거절하지 않고 해당 자유 문구만 제외합니다. 동일 문서를 `wishItemId`로 직접 선택한 회고·코칭에서는 위험 문구를 조용히 생략하지 않고 선점 전에 요청을 차단합니다. 원본 Firestore 문서는 수정하지 않습니다. 이전 질문·카테고리도 안전성 검사와 개인정보 마스킹을 통과한 값만 맥락에 넣습니다.
 
@@ -193,6 +198,7 @@ jireummak-backend/
 │   │   ├── items.py               # 기존 구매 상태·원 단위 금액 정규화
 │   │   ├── store.py               # 동의 상태와 코칭·피드백 저장 및 삭제
 │   │   ├── usage.py               # 일·월 한도와 사용량 정산
+│   │   ├── budget.py              # 서버 공용 월간 외부 AI 비용 예산
 │   │   └── agents/
 │   │       ├── graph.py           # Jev 라우팅 및 OpenAI → Claude → 규칙 응답
 │   │       ├── runtime.py         # 제공자별 장애 차단과 호출·토큰·비용 계측
@@ -242,6 +248,8 @@ Copy-Item .env.example .env
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Claude 폴백 키와 사용할 모델 ID | 빈 값 |
 | `JEV_API_KEY`, `JEV_MODEL`, `JEV_MIN_CONFIDENCE` | Jev 라우팅 키·모델·신뢰도 기준 | 빈 키, `typesafe/jev-1.14`, `0.65` |
 | `AI_POLICY_VERSION` | API에서 요구하는 동의 정책 버전 | `1.0` |
+| `AI_SERVICE_BUDGET_ENABLED` | 서비스 공용 외부 AI 예산 검사 | `true` |
+| `AI_SERVICE_MONTHLY_BUDGET_USD` | 서울 기준 월간 호출 배정액 상한(USD) | `20` |
 | `AI_QUOTA_ENABLED` | 일·월 내부 한도 적용. 비활성화 시 남은 횟수는 null | `true` |
 | `AI_DAILY_LIMIT`, `AI_MONTHLY_LIMIT` | 사용자별 일·월 안전 한도 | `30`, `500` |
 
@@ -264,7 +272,7 @@ Luna는 Chat Completions와 Structured Outputs를 지원합니다. 현재 단일
 
 로컬에서 개발용 Firebase를 연결하려면 Flutter와 백엔드에 같은 개발 프로젝트 ID를 지정하고 [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc)를 설정하세요. Cloud Run에서는 실행 서비스 계정에 개발 또는 운영 프로젝트의 Firestore 접근 권한을 부여하고 제공자 API 키를 Secret Manager로 주입합니다. `.env`와 인증 키는 커밋하지 않습니다.
 
-AI 제공자 키를 비워 두면 기본 규칙 응답으로 테스트할 수 있습니다. Firebase 연결과 AI 동의는 규칙 응답에도 필요합니다. 동의 확인 후 허용된 상품명·가격·카테고리·구매 이유·질문과 유형별 요약을 전송합니다. 결정 이유·이전 질문을 포함한 모든 텍스트의 이메일·전화번호·카드번호 패턴을 마스킹합니다.
+AI 제공자 키를 비워 두면 기본 규칙 응답으로 테스트할 수 있습니다. Firebase 연결과 AI 동의는 규칙 응답에도 필요합니다. **외부 AI를 호출하려면 키·모델 ID와 함께 `AI_PROVIDER_PRICES`에 해당 모델의 실제 계약 단가를 등록합니다.** 공용 예산은 기본 활성화되므로 단가가 없는 모델은 호출하지 않습니다. 동의 확인 후 허용된 상품명·가격·카테고리·구매 이유·질문과 유형별 요약을 전송합니다. 결정 이유·이전 질문을 포함한 모든 텍스트의 이메일·전화번호·카드번호 패턴을 마스킹합니다.
 
 `coaching`의 역할 라우팅은 [Jev Decision API](https://thejevai.com/docs), 생성 폴백은 [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create)를 사용합니다. Jev 호출은 최대 2초, OpenAI와 Claude 호출은 각각 최대 10초입니다. API 전체 응답 예산은 25초, 그 안의 그래프 실행 상한은 23초입니다. Cloud Run과 Flutter의 요청 타임아웃은 30초를 권장하며, 실제 클라우드·앱 설정 확인은 배포·모바일 작업 범위입니다.
 
@@ -431,11 +439,38 @@ Content-Type: application/json
 - `AI_PROVIDER_PRICES`에 실제 계약 단가를 입력하면 `estimatedCostUsd`를 계산합니다. 단가 또는 토큰을 알 수 없으면 `null`입니다. 이 운영 지표는 최종 저장된 답변만 차감하는 사용자 usage와 별도로 관리합니다.
 - 제공자 응답에 사용량이 없거나 일부만 있으면 해당 토큰은 `null`, `tokensKnown`은 `false`로 기록합니다. 토큰 단가 기반 비용도 `null`로 유지합니다. 실제로 입력·출력 토큰이 모두 `0`인 응답은 알려진 사용량으로 구분합니다. usage의 누적 토큰에는 관측한 값만 더하며, 호출당 고정 단가가 설정된 제공자는 토큰 정보 없이도 그 고정 비용을 계산할 수 있습니다.
 
-아래는 Luna의 표준 입력 $0.10·출력 $0.50/100만 토큰을 사용하는 단가 설정 예시입니다. 캐시·배치·지역 처리·장문 할증 등의 요금은 별도로 확인하고 사용하는 계약 단가로 조정합니다. 이 값은 비용 추정용이며 달러 기준 사용 한도를 강제하지 않습니다. [공식 모델 요금](https://developers.openai.com/api/docs/models/gpt-6-luna)
+아래는 Luna의 입력 $0.10·출력 $0.50/100만 토큰을 사용하는 단가 설정 예시입니다. 캐시·배치·지역 처리·장문 할증 등의 요금은 별도로 확인하고 사용하는 계약 단가로 조정합니다. 단가는 호출별 관측 비용과 아래 공용 예산의 사전 배정액 계산에 사용합니다. [공식 모델 요금](https://developers.openai.com/api/docs/models/gpt-6-luna)
 
 ```dotenv
 AI_PROVIDER_PRICES={"openai:gpt-6-luna":{"input_per_million":0.10,"output_per_million":0.50}}
 ```
+
+### 서비스 전체 외부 AI 비용 상한
+
+사용자별 일·월 횟수 한도와 별도로, 같은 Firebase 프로젝트에 연결된 모든 사용자·서버의 Jev·OpenAI·Claude 호출 예산을 공유합니다. 기본값은 서울 기준 월 $20입니다. 개발·운영 Firebase 프로젝트가 다르면 원장도 분리됩니다. `AI_QUOTA_ENABLED=false`는 이 공용 예산을 끄지 않습니다.
+
+```dotenv
+AI_SERVICE_BUDGET_ENABLED=true
+AI_SERVICE_MONTHLY_BUDGET_USD=20
+```
+
+각 제공자의 네트워크 호출 직전에 서버 전용 `aiServiceBudgets/{YYYY-MM}` 문서에서 배정액과 남은 예산을 Firestore 트랜잭션으로 확인합니다. 여러 인스턴스·사용자가 동시에 요청해도 월간 배정액 합계가 설정 한도를 넘는 호출은 승인하지 않습니다. SDK 자동 재시도는 사용하지 않으며 예산 검사 시간도 기존 제공자·전체 요청 마감 안에 포함됩니다.
+
+| 구분 | 정책 |
+|---|---|
+| 호출 사전 배정액 | `호출당 고정 단가 + (요청 JSON의 UTF-8 바이트 수 + 8,192 토큰 여유) × 입력 단가 + AI_MAX_OUTPUT_TOKENS × 출력 단가`. 토큰 단가는 100만 토큰 기준 |
+| 금액 정밀도 | 원장에 정수 마이크로달러(1달러=1,000,000)로 저장. 배정액은 올림, 월 한도는 내림 |
+| Jev 단가 | 출력 토큰 제한을 전송하지 않으므로 `jev:{JEV_MODEL}`의 양수 `per_call_usd` 고정 단가만 허용 |
+| 모델 단가 | `provider:model`이 정확히 일치해야 함. OpenAI는 `openai`, Anthropic은 `claude`. 단가 없음·전부 0이면 해당 모델 생략 |
+| 예산 소진·원장 일시 장애 | 외부 호출 없이 기존 제공자 폴백 → 규칙 응답. 새 오류 코드·저장 상태 없이 `completed`, `provider=rule`, `usageCharged=false` 유지 |
+| 실패·취소·응답 유실 | 사전 배정액을 환급하지 않음. 프로세스 종료나 사용량 누락이 예산 재사용으로 이어지지 않도록 보수적으로 처리 |
+| 완료 요청 재생 | 저장된 결과를 반환하므로 새 예산 배정·외부 호출 없음 |
+| 보안·삭제 | 클라이언트의 원장 읽기·쓰기 모두 금지. 원문·UID 미저장. 사용자 AI 기록 삭제와 탈퇴로 공용 비용을 초기화하지 않음 |
+| 운영 메타데이터 | `budgetPeriod`, `budgetAllocatedMicros`, 예산 거절 시 `budgetDeniedReason`을 제공자 호출 메타데이터에 기록 |
+
+원장의 `allocatedMicros`는 보수적 호출 예산 누계이며 실제 청구액 합계와 다릅니다. `callCount`는 예산을 배정한 호출 수, `limitMicros`는 마지막 허용 호출의 설정 한도, `resetAt`은 서울 기준 다음 달 시작 시각입니다. 서버 재시작으로 초기화하지 않으며, 다음 달에는 새 문서를 사용합니다. 원장 보관 기한은 기간 종료 후 13개월입니다.
+
+이 제한은 설정한 단가와 입력·출력 추정에 기반합니다. 토크나이저·모델 요금·할증·별도 기능 과금이 바뀌면 단가와 추정 정책을 재검증해야 하며, 실제 청구서의 절대 금액을 보장하지 않습니다. Firebase·Cloud Run 인프라 요금은 포함하지 않습니다. `AI_SERVICE_BUDGET_ENABLED=false`는 명시적으로 이 제한을 해제하므로 개발 격리 테스트 등 필요한 환경에서만 사용합니다.
 
 ### 탈퇴 정리 작업
 
@@ -461,7 +496,7 @@ API 실행 계정은 토큰 철회·비활성화 확인을 위해 `firebaseauth.
 - 백엔드에서 검증하는 규칙·인덱스 원본은 `deploy/firestore.rules`, `deploy/firestore.indexes.json`입니다. `firebase.json`이 두 파일을 참조합니다. 게시물은 작성자만 내용 수정 가능하며 좋아요는 본인 UID의 정확한 ±1 변경만 허용합니다. 모바일 저장소의 기존 규칙은 별도 파일이므로 향후 적용 시 이 원본과 배포 경로를 일치시킵니다.
 - Firestore Rules는 보류 항목의 필수 필드·금액·상태 전이·72시간 기한·연장 횟수와 목표 금액의 정수·음수 여부를 검증합니다. 생성·시작 시각은 수정할 수 없고 완료 결정을 다시 대기 상태로 되돌릴 수 없습니다. 게시물 생성은 `likedBy: []`, `likesCount: 0`만 허용하며 생성 시각 수정도 차단합니다. 새 클라이언트 타임스탬프는 서버 시각보다 최대 1분 앞선 값까지 허용합니다.
 - 기존 Flutter 데이터 호환을 위해 `startedAt`·`expiresAt`·`decision`·`extendedCount`가 모두 없는 보류 항목에는 기존 `waiting/purchased/passed/cancelled` 상태와 선택 가격을 허용합니다. 기존의 정수 값 double 가격도 유지하며 소수 금액·음수는 거절합니다. 새 스키마와 기존 스키마 사이의 직접 전환은 Rules에서 차단하므로 전환은 별도 관리자 마이그레이션으로 처리합니다. 클라우드 Rules 적용은 배포 단계에서 진행합니다.
-- Firestore에서 `aiCoaching`, `aiFeedback`, `usage`, `aiOperations`, `accountDeletionJobs` 그룹의 `retentionExpiresAt` TTL을 설정합니다. 코칭·피드백·탈퇴 작업 기록 보관 정책은 90일이고 사용량은 기간 종료 후 13개월입니다. 탈퇴 시 사용량을 포함한 사용자 데이터는 즉시 정리합니다. 코드가 타임스탬프를 기록하므로 자동 삭제는 Firestore의 TTL 설정이 필요합니다.
+- Firestore에서 `aiCoaching`, `aiFeedback`, `usage`, `aiOperations`, `accountDeletionJobs`, `aiServiceBudgets` 그룹의 `retentionExpiresAt` TTL을 설정합니다. 코칭·피드백·탈퇴 작업 기록 보관 정책은 90일이고 사용량·공용 예산은 기간 종료 후 13개월입니다. 탈퇴 시 사용자 사용량은 즉시 정리하고 UID 없는 공용 예산은 유지합니다. 코드가 타임스탬프를 기록하므로 자동 삭제는 Firestore의 TTL 설정이 필요합니다.
 - Cloud Run Job 명령은 `python -m app.jobs.maintenance`입니다. 기존 `python -m app.maintenance`도 같은 작업을 실행합니다. 인덱스를 적용한 뒤 Cloud Scheduler에서 15분 간격으로 실행하도록 구성합니다. Job은 만료 보류 항목과 기한이 지난 AI lease를 각 실행 최대 500건 처리합니다. 기존 데이터의 만료는 API가 `createdAt + 72시간`으로 판단합니다.
 - 답변 JSON Schema는 `Advice.model_json_schema()`와 Swagger에서 확인할 수 있습니다. 구조나 제한을 바꾸면 저장소의 `SCHEMA_VERSION`도 갱신합니다. 운영 로그에는 질문이나 답변 원문을 남기지 않습니다.
 
@@ -567,12 +602,17 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | VAL-T01: 실제 그래프 실행 중 전체 마감 취소·504·예약 해제 | `test_total_deadline_cancels_real_graph_before_rule_success` |
 | VAL-S01: 인증·본문 검증 후 위험 질문의 전용 안내·외부 호출·저장·사용량 없음 | `test_crisis_has_supportive_error_without_storage_or_model`, `test_crisis_needs_no_consent_and_creates_no_firestore_records` |
 | 네 과업의 최종 규칙 응답 안전성 | `test_all_rule_templates_pass_output_guardrail` |
+| 리뷰 1: 한국어 조사·문장부호가 붙은 이메일의 입력·출력·저장 마스킹 | `test_review_five_fixes.py`의 `test_email_*` |
+| 리뷰 2~4: 명시적 위험 계획·전문 자문 수식어 차단, 예방 도서 구매 허용, 안전 문구 뒤 위험 요청 차단 | `test_review_five_fixes.py`의 `test_explicit_crisis_*`, `test_professional_*`, `test_prevention_*`, `test_blocked_intent_*` |
+| 리뷰 5: 공용 예산 동시 선점·사용자 간 공유·월 경계·실패 호출 보수 계상·원장 장애·Rules·마감·사용자 삭제 독립성 | `test_service_budget.py` |
 
 리뷰 회귀 테스트는 P1 결정 사유·금액·이전 질문, 100건 이후 부분 삭제·재시도, 작성자·좋아요 Rules, 탈퇴 중간 실패·재실행과 토큰 거절, 동일 요청 동시 선점·lease 소진·빈도 제한, 만료 작업을 검증합니다. `test_providers.py`는 Jev 응답 파싱·신뢰도·타임아웃, OpenAI 스키마 오류·토큰 보존, 모델 장애 폴백·비용 계산, Circuit Breaker 복구를 검증합니다. 외부 AI 응답에는 모의 데이터를 사용합니다.
 
 로컬 Auth·Firestore 에뮬레이터에서 Luna와 P1 회귀 테스트를 포함한 전체 테스트를 실행합니다. 테스트에는 백엔드의 `firebase.json`과 `deploy/firestore.rules`를 사용하며 외부 AI는 모의 응답으로 대체합니다. 최신 실행 결과는 아래 개발 변경 기록에 기록합니다.
 
-이전 리뷰에서는 Docker 빌드·컨테이너 `/health`·OpenAPI·런타임 패키지 호환성을 확인했습니다. **이번 Luna·P1 작업에서는 Docker를 실행하지 않았습니다.** 클라우드 배포와 운영 Rules 적용도 수행하지 않았습니다.
+`tests/conftest.py`는 기존 제공자·SDK 격리 테스트가 실제 공용 원장을 사용하지 않도록 예산을 비활성화합니다. `test_service_budget.py`는 예산을 명시적으로 활성화하고 실제 로컬 Firestore 트랜잭션·인증·Rules로 검증합니다.
+
+이전 리뷰에서는 Docker 빌드·컨테이너 `/health`·OpenAPI·런타임 패키지 호환성을 확인했습니다. **이번 백엔드 개선 작업에서는 Docker를 실행하지 않았습니다.** 클라우드 배포와 운영 Rules 적용도 수행하지 않았습니다.
 
 ## 개발 변경 기록
 
@@ -580,7 +620,9 @@ API, Firestore 필드, 환경 변수, 실행·테스트·배포 절차를 변경
 
 - Luna: 기존 설정을 유지한 SDK·모의 HTTP 호환성 16개 재검증. 유료 실호출 없음.
 - P1: 비코칭 역할 고정과 Jev 생략, 위험 질문의 전용 안전 안내, 전문 분야 단어 오탐 완화, 과거 위험 문구 제외, 전체 문자열 마스킹 후 절단, 최종 규칙 응답 안전 검사 반영.
-- 검증: 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `215 passed`**. Luna 16개와 이번 P1 추가 회귀 69개를 포함하며 건너뛴 테스트는 없습니다. Ruff 검사·포맷 검사·`git diff --check` 통과. 테스트 종료 후 에뮬레이터도 정상 종료했습니다. Docker 실행·클라우드 배포·유료 AI 호출은 수행하지 않았습니다.
+- 이전 P1 검증: 로컬 Firebase Auth·Firestore 에뮬레이터에서 `215 passed`를 확인했습니다.
+- 리뷰 5건 반영: 한국어 이메일 경계, 위험 계획·전문 자문 수식어 차단, 예방 구매 오탐, 서버 공용 월간 AI 예산을 수정·구현했습니다. 새 운영 원장은 사용자 API·DB 응답 및 사용량 계약과 분리하고 기존 폴백·오류 코드·상태를 유지합니다. `.env.example`에도 예산·필수 단가 설정을 반영했습니다.
+- 최신 검증: 회귀 테스트 59개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `274 passed`**, 건너뜀 0개를 확인했습니다. Ruff 검사·42개 파일 포맷 검사·`git diff --check` 통과. 예산 테스트는 실제 로컬 트랜잭션과 Rules를 사용하고 외부 AI는 모의 응답으로 대체했습니다. 에뮬레이터는 종료했으며 Docker 실행·유료 AI 호출·클라우드 배포는 수행하지 않았습니다.
 - 독립 전문 Agent·자율 협업·출력 변환·외부 사실 검증·P2 기능은 후속 범위입니다. 이번 작업은 백엔드 코드·테스트·문서만 변경합니다.
 
 백엔드의 `.gitignore`는 가상환경, 실제 환경 변수·인증 파일, 테스트 캐시, 빌드 결과물을 제외합니다.

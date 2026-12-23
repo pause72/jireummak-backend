@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from openai import APITimeoutError, OpenAIError
 from pydantic import ValidationError
 
+from app.coaching import budget
 from app.coaching.agents import runtime
 from app.coaching.agents.guardrails import mask_private, safe_output
 from app.coaching.agents.runtime import ProviderUnavailable
@@ -70,25 +71,27 @@ def rule_route(context: dict) -> Agent:
 
 async def jev_decision(context: dict) -> dict:
     settings = get_settings()
+    payload = {
+        "model": settings.jev_model,
+        "state": context,
+        "questions": {
+            "agent": {
+                "type": "choice",
+                "criteria": SPECIALISTS,
+                "instructions": "Select the best Korean shopping coach.",
+            },
+            "needs_context": {
+                "type": "noul",
+                "instructions": "Is a clarifying question needed?",
+            },
+        },
+    }
     async with asyncio.timeout(2), httpx.AsyncClient(timeout=2) as client:
+        await budget.authorize_call("jev", settings.jev_model, payload)
         response = await client.post(
             "https://thejevai.com/v1/systemone",
             headers={"Authorization": f"Bearer {settings.jev_api_key.get_secret_value()}"},
-            json={
-                "model": settings.jev_model,
-                "state": context,
-                "questions": {
-                    "agent": {
-                        "type": "choice",
-                        "criteria": SPECIALISTS,
-                        "instructions": "Select the best Korean shopping coach.",
-                    },
-                    "needs_context": {
-                        "type": "noul",
-                        "instructions": "Is a clarifying question needed?",
-                    },
-                },
-            },
+            json=payload,
         )
         response.raise_for_status()
         answers = response.json()["data"]["result"]["answers"]
@@ -145,6 +148,18 @@ async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
         **reasoning,
     )
     async with asyncio.timeout(10):
+        await budget.authorize_call(
+            "openai",
+            settings.openai_model,
+            {
+                "model": settings.openai_model,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": context},
+                ],
+                "response_format": Advice.model_json_schema(),
+            },
+        )
         # SDK의 자동 전환에 기대지 않고 기존 Chat Completions·JSON Schema 계약을 유지한다.
         result = await model.with_structured_output(
             Advice, method="json_schema", strict=True, include_raw=True
@@ -169,27 +184,29 @@ async def claude_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
     settings = get_settings()
     if not settings.anthropic_api_key.get_secret_value() or not settings.anthropic_model:
         raise ProviderUnavailable
+    payload = {
+        "model": settings.anthropic_model,
+        "max_tokens": settings.ai_max_output_tokens,
+        "system": prompt,
+        "messages": [{"role": "user", "content": context}],
+        "tools": [
+            {
+                "name": "submit_advice",
+                "description": "Return structured Korean purchase coaching.",
+                "input_schema": Advice.model_json_schema(),
+            }
+        ],
+        "tool_choice": {"type": "tool", "name": "submit_advice"},
+    }
     async with asyncio.timeout(10), httpx.AsyncClient(timeout=10) as client:
+        await budget.authorize_call("claude", settings.anthropic_model, payload)
         response = await client.post(
             "https://api.anthropic.com/v1/messages",
             headers={
                 "x-api-key": settings.anthropic_api_key.get_secret_value(),
                 "anthropic-version": "2023-06-01",
             },
-            json={
-                "model": settings.anthropic_model,
-                "max_tokens": settings.ai_max_output_tokens,
-                "system": prompt,
-                "messages": [{"role": "user", "content": context}],
-                "tools": [
-                    {
-                        "name": "submit_advice",
-                        "description": "Return structured Korean purchase coaching.",
-                        "input_schema": Advice.model_json_schema(),
-                    }
-                ],
-                "tool_choice": {"type": "tool", "name": "submit_advice"},
-            },
+            json=payload,
         )
         response.raise_for_status()
         data = response.json()

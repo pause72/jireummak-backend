@@ -84,7 +84,10 @@ def consent(body: ConsentRequest, uid: UserId, key: RequestId) -> dict:
     },
 )
 async def advice(body: AdviceRequest, uid: UserId, key: RequestId) -> AdviceResponse:
-    """adviceType으로 코칭·결정 회고·소비 인사이트·추천 질문을 선택합니다."""
+    """adviceType으로 코칭·결정 회고·소비 인사이트·추천 질문을 선택합니다.
+
+    외부 AI의 공용 비용 예산이 소진되면 사용량을 차감하지 않는 규칙 응답을 제공합니다.
+    """
     # 기존 오류 envelope를 유지하되 위험 질문에는 구매 입력 수정 문구 대신 안전 안내를 준다.
     if crisis_input(body.userMessage):
         raise ApiError(422, "GUARDRAIL_BLOCKED", CRISIS_MESSAGE)
