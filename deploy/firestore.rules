@@ -82,6 +82,17 @@ service cloud.firestore {
         && data.currentAmount is int && data.currentAmount >= 0
         && optionalText(data, 'emoji');
     }
+    function registeredPostNickname(nickname) {
+      let profile = /databases/$(database)/documents/users/$(request.auth.uid);
+      // 미등록 프로필에 익명 이름을 허용하지 않고 서버가 등록한 이름만 사용한다.
+      // 인덱스 경로로 쓰기 전에 빈 이름과 슬래시를 거절한다.
+      return nickname.matches('[^/]+') && nickname.matches('.*\\S.*')
+        && exists(profile)
+        && get(profile).data.get('nickname', null) == nickname
+        && exists(/databases/$(database)/documents/nicknames/$(nickname))
+        && get(/databases/$(database)/documents/nicknames/$(nickname)).data.get('uid', null)
+          == request.auth.uid;
+    }
     function validNewPost(data, id) {
       return data.keys().hasAll(['uid', 'content', 'createdAt', 'itemName', 'nickname', 'resisted',
           'type', 'likedBy', 'likesCount'])
@@ -108,7 +119,8 @@ service cloud.firestore {
     match /posts/{postId} {
       allow read: if true;
       allow create: if active() && request.resource.data.uid == request.auth.uid
-        && validNewPost(request.resource.data, postId);
+        && validNewPost(request.resource.data, postId)
+        && registeredPostNickname(request.resource.data.nickname);
       allow delete: if active() && owner(resource.data.uid);
       allow update: if active() && (
         (owner(resource.data.uid)

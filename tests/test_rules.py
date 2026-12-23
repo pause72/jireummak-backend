@@ -20,6 +20,16 @@ def write(url, user, data, mask=()):
     )
 
 
+def register_nickname(client, user, nickname=None):
+    response = client.patch(
+        "/v1/users/me/nickname",
+        headers=headers(user),
+        json={"nickname": nickname or f"작성자-{uuid4().hex}"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["nickname"]
+
+
 def wish(now):
     return {
         "name": "헤드폰",
@@ -145,7 +155,8 @@ def test_goal_amounts_and_creation_time(local_firebase):
 
 
 def test_posts_initial_likes_and_immutable_creation_time(local_firebase):
-    _, ref, user, other, base = local_firebase
+    client, ref, user, other, base = local_firebase
+    nickname = register_nickname(client, user)
     data = {
         "uid": ref.id,
         "content": "후기",
@@ -153,7 +164,7 @@ def test_posts_initial_likes_and_immutable_creation_time(local_firebase):
         "likedBy": [],
         "likesCount": 0,
         "itemName": "헤드폰",
-        "nickname": "테스터",
+        "nickname": nickname,
         "resisted": True,
         "type": "review",
     }

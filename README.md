@@ -436,6 +436,20 @@ Content-Type: application/json
 
 닉네임 변경 주기 제한은 API·DB 설계서에 정의되지 않아 이 API에는 별도 기간 제한을 추가하지 않았습니다. 모바일의 기존 변경 주기 정책을 서버에서도 적용할 경우 API 계약과 테스트를 함께 정해야 합니다. 닉네임 작업 재전송 기록은 사용자 하위 `aiOperations/nickname-{requestId}`에 90일 보관합니다. 일반 AI 기록 삭제는 이 프로필 운영 기록을 삭제하지 않으며 탈퇴 정리는 함께 삭제합니다.
 
+### 게시물 닉네임 검증과 프로필 미등록 정책
+
+DB 설계서 §3.1~3.3·6.2·11.1에 따라 `posts.nickname`은 작성 당시 서버에 등록된 본인의 닉네임을 저장합니다. 프로필의 `nickname`은 선택 필드지만, **새 게시물을 작성하려면 닉네임 등록을 먼저 완료해야 합니다.** 프로필이 없거나 닉네임이 누락·null·빈 값인 경우 임의의 이름이나 `익명`으로 대신 작성할 수 없습니다. AI 동의는 닉네임 등록·게시물 작성의 조건이 아닙니다.
+
+1. `PATCH /v1/users/me/nickname`을 새 작업 ID로 호출합니다. 프로필이 없어도 이 API가 프로필과 닉네임 인덱스를 함께 생성합니다.
+2. 응답의 정규화된 `nickname`을 그대로 새 게시물에 넣습니다. 작성 `uid`는 인증 UID여야 합니다.
+3. Firestore Rules는 `users/{uid}.nickname`과 게시물의 이름이 정확히 같은지, `nicknames/{nickname}.uid`가 작성자 UID인지 확인합니다. 다른 사람의 이름, 미등록 이름, 변경 전 이름, 공백·NFC 정규화 전 입력은 거절합니다. 프로필과 인덱스가 불일치해도 작성은 거절합니다.
+
+거절은 Firestore 직접 쓰기의 **HTTP 403 / `PERMISSION_DENIED`**이며 FastAPI의 새 오류 코드는 추가하지 않습니다. 미등록 상태에서는 등록 API를 먼저 호출하고, 닉네임을 변경했다면 최신 API 응답의 이름으로 다시 작성합니다. 인덱스만 사라진 경우 새 작업 ID로 같은 이름을 등록해 복구할 수 있습니다. 다른 UID가 소유했거나 소유권 필드가 손상된 인덱스는 덮어쓰지 않으며 `409 NICKNAME_TAKEN`을 반환하므로 다른 이름을 등록하거나 관리자가 데이터를 확인해야 합니다. 과거 요청 ID를 재사용하면 이전 응답이 재생되므로 새 작업 ID가 필요합니다.
+
+이 검사는 새 글 생성에만 적용합니다. 닉네임 변경·해제·다른 사용자의 재등록 이후에도 기존 글의 `nickname`·작성 UID는 바뀌지 않으며 작성자는 본문 수정·삭제를 계속 할 수 있습니다. 프로필 미등록 사용자의 공개 글 읽기와 인증 사용자의 본인 좋아요 추가·취소도 유지합니다. 기존 글을 일괄 수정하거나 게시물 API·DB 필드를 추가하지 않습니다.
+
+클라우드 Rules는 아직 적용하지 않았습니다. 실제 적용 시에는 앱의 닉네임 등록을 서버 API로 전환하고 게시물에 API 응답의 이름을 사용해야 합니다. Admin SDK는 Rules를 우회하므로 서버·관리자 스크립트가 글을 생성할 때도 같은 정책을 지켜야 합니다.
+
 ### 제공자 장애 차단과 비용 관측
 
 - `AI_MAX_OUTPUT_TOKENS=700`을 OpenAI·Claude에 공통 적용합니다.
@@ -612,6 +626,7 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | 신규·기존 데이터의 정수 값 double 금액과 잘못된 금액 배제 | `test_integral_double_amounts_in_new_schema`, `test_invalid_historical_amounts_are_not_used` |
 | 닉네임 정규화·동시 선점·동시 변경·실패 원복·기존 인덱스 소유권 | `test_review_regressions.py`의 `test_nickname_*`, `test_concurrent_renames_leave_one_index_for_the_profile` |
 | 프로필·닉네임 직접 쓰기 차단과 게시물 필수 필드·자료형·스냅샷 보호 | `test_profile_and_nickname_rules_protect_server_fields`, `test_post_*` |
+| 게시물 닉네임 사칭 차단·프로필 미등록·인덱스 불일치·정규화·변경 후 이전 글 권한 | `test_post_nickname.py` |
 | 구매 항목 updatedAt 검증과 기존 문서 보완 | `test_modern_wish_updated_at_is_required_and_can_backfill_old_document` |
 | 동의 agreedAt 저장·이전 응답 재생·철회 상태 유지 | `test_consent_uses_agreed_at_and_preserves_legacy_replay` |
 | 문서의 조회별 collection·collection-group 인덱스 정의 | `test_required_indexes_cover_documented_query_scopes` |
@@ -652,7 +667,9 @@ API, Firestore 필드, 환경 변수, 실행·테스트·배포 절차를 변경
 - 재리뷰 3건 반영: 복합 부정의 위험 의도 보존, 삭제 트랜잭션의 탈퇴 재확인, 공용 예산 자동 하향·관리자 증액 분리와 거절 시 하향 커밋을 반영했습니다. 사용자 API·Advice 스키마·동의 철회 후 삭제 정책을 유지하며 기존 `403 FORBIDDEN`을 사용합니다. 공용 예산 증액 CLI와 `.env.example` 설명을 추가했습니다.
 - 이전 3건 검증: 회귀 테스트 40개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 `314 passed`를 확인했습니다.
 - 리뷰 2건 반영: 출력 HTTP(S) 링크를 대소문자 구분 없이 차단하고, OpenAI SDK 잘림 예외에서도 제공된 사용량을 보존합니다. 기존 Advice·폴백 사유·최종 제공자에 따른 사용자 차감·공용 예산 정책을 유지합니다. 새 설정이나 API·DB 스키마 변경은 없습니다.
-- 최신 검증: 회귀 테스트 27개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `341 passed`**, 건너뜀 0개를 확인했습니다. 실제 LangChain·OpenAI SDK를 모의 HTTP 전송에 연결해 잘림 예외의 토큰·비용·Firestore 저장·응답 재생과 원문 비저장을 검증했습니다. Ruff 검사·45개 파일 포맷 검사·`git diff --check` 통과. 초기 실행에서 기존 동시성 테스트의 일시적 트랜잭션 재시도 소진을 한 번 관찰했으며, 분리 실행과 최종 전체 재실행에서 통과했습니다. 에뮬레이터는 종료했고 Docker 실행·유료 AI 호출·클라우드 배포는 수행하지 않았습니다.
+- 이전 2건 검증: 회귀 테스트 27개를 추가하고 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `341 passed`**, 건너뜀 0개를 확인했습니다. 실제 LangChain·OpenAI SDK를 모의 HTTP 전송에 연결해 잘림 예외의 토큰·비용·Firestore 저장·응답 재생과 원문 비저장을 검증했습니다. Ruff 검사·45개 파일 포맷 검사·`git diff --check` 통과. 초기 실행에서 기존 동시성 테스트의 일시적 트랜잭션 재시도 소진을 한 번 관찰했으며, 분리 실행과 최종 전체 재실행에서 통과했습니다. 에뮬레이터는 종료했고 Docker 실행·유료 AI 호출·클라우드 배포는 수행하지 않았습니다.
+- 닉네임 사칭 수정: 새 게시물의 이름을 서버 프로필 및 본인 소유 `nicknames` 인덱스와 대조합니다. 프로필·닉네임 미등록 시 등록 API를 먼저 사용하도록 정하고, 닉네임 변경 후 기존 게시물의 스냅샷·수정·삭제·좋아요 권한을 유지합니다. 기존 게시물 필드 검증 테스트도 정상 등록된 작성자로 실행하도록 보완했습니다.
+- 최신 검증: 닉네임 회귀 테스트 **19개 추가**, 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `360 passed`**, 건너뜀 0개를 확인했습니다. 다른 사용자·미등록 이름 사칭, 미등록·잘못된 프로필, 인덱스 누락·다른 소유자·소유권 손상, 등록 후 작성, 정규화된 이름, 변경·재사용 후 스냅샷과 기존 글 권한을 검증했습니다. Ruff 검사·46개 파일 포맷 검사·`git diff --check` 통과. 에뮬레이터는 종료했으며 Docker 실행·유료 AI 호출·클라우드 배포·운영 Rules 적용은 수행하지 않았습니다.
 - 독립 전문 Agent·자율 협업·출력 변환·외부 사실 검증·P2 기능은 후속 범위입니다. 이번 작업은 백엔드 코드·테스트·문서만 변경합니다.
 
 백엔드의 `.gitignore`는 가상환경, 실제 환경 변수·인증 파일, 테스트 캐시, 빌드 결과물을 제외합니다.

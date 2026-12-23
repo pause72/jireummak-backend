@@ -13,7 +13,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from google.cloud.firestore_v1.transaction import Transaction
 from test_firestore_emulator import headers, result
 from test_firestore_emulator import local_firebase as local_firebase
-from test_rules import wish, write
+from test_rules import register_nickname, wish, write
 
 from app.coaching.agents import graph
 from app.coaching.items import won_amount
@@ -301,13 +301,13 @@ def test_profile_and_nickname_rules_protect_server_fields(local_firebase):
     assert httpx.delete(profile_url, headers=headers(user)).status_code == 403
 
 
-def valid_post(uid):
+def valid_post(uid, nickname="테스터"):
     return {
         "uid": uid,
         "content": "후기",
         "createdAt": datetime.now(UTC),
         "itemName": "헤드폰",
-        "nickname": "테스터",
+        "nickname": nickname,
         "resisted": True,
         "type": "review",
         "likedBy": [],
@@ -317,8 +317,8 @@ def valid_post(uid):
 
 @pytest.mark.parametrize("field", ["itemName", "nickname", "resisted", "type"])
 def test_post_rules_reject_missing_required_fields(local_firebase, field):
-    _, ref, user, _, base = local_firebase
-    data = valid_post(ref.id)
+    client, ref, user, _, base = local_firebase
+    data = valid_post(ref.id, register_nickname(client, user))
     del data[field]
     assert write(f"{base}/posts/{uuid4()}", user, data).status_code == 403
 
@@ -336,16 +336,16 @@ def test_post_rules_reject_missing_required_fields(local_firebase, field):
     ],
 )
 def test_post_rules_reject_wrong_field_types(local_firebase, changes):
-    _, ref, user, _, base = local_firebase
-    assert (
-        write(f"{base}/posts/{uuid4()}", user, {**valid_post(ref.id), **changes}).status_code == 403
-    )
+    client, ref, user, _, base = local_firebase
+    data = valid_post(ref.id, register_nickname(client, user))
+    assert write(f"{base}/posts/{uuid4()}", user, {**data, **changes}).status_code == 403
 
 
 def test_post_update_validates_types_and_preserves_nickname_snapshot(local_firebase):
-    _, ref, user, _, base = local_firebase
+    client, ref, user, _, base = local_firebase
     url = f"{base}/posts/{uuid4()}"
-    assert write(url, user, valid_post(ref.id)).status_code == 200
+    nickname = register_nickname(client, user)
+    assert write(url, user, valid_post(ref.id, nickname)).status_code == 200
     for changes in (
         {"resisted": "false"},
         {"type": {}},
