@@ -67,6 +67,7 @@ class CoachingStore:
         self.feedback = self.user.collection("aiFeedback")
         # 운영 메타데이터는 별도 비공개 하위 컬렉션에 기록한다.
         self.operations = self.user.collection("aiOperations")
+        self.deletion_fence = self.operations.document("advice-deletion")
 
     def transaction(self, fn, *args, allow_expired=False):
         def guarded(tx, *values):
@@ -92,6 +93,8 @@ class CoachingStore:
             ) from error
 
     def claim(self, request_id: str, request: AdviceRequest) -> Claim | AdviceResponse:
+        # SDK가 트랜잭션을 재시도해도 삭제 전에 시작한 요청이 새 요청으로 바뀌면 안 된다.
+        started_at = datetime.now(UTC)
         ref = self.coaching.document(request_id)
         token = uuid4().hex
         payload = (self.user.id, request.adviceType, request.wishItemId, request.userMessage)
@@ -139,6 +142,11 @@ class CoachingStore:
                 raise error
 
             context = active_context(self.user, tx, request, now)
+            cutoff = self._deletion_cutoff(tx)
+            if cutoff and min(started_at, previous.get("createdAt", started_at)) <= cutoff:
+                # 맥락 조회 중 삭제가 끝났거나, 기존 실패 요청이 삭제 대상인 경우다.
+                # 예약·선점 쓰기 전에 거절하며, 삭제가 이 읽기 뒤에 커밋되면 SDK가 재시도한다.
+                raise cancelled_error()
             # lease 재선점에서는 기존 예약을 승계한다. 정리 작업이 이미 해제한 경우만 재예약한다.
             if not period_ids:
                 period_ids = usage.reserve(tx, self.user, now)
@@ -172,6 +180,10 @@ class CoachingStore:
         if isinstance(result, ApiError):
             raise result
         return result
+
+    def _deletion_cutoff(self, tx) -> datetime | None:
+        # 고정 문서는 TTL로 지우지 않는다. 삭제 작업 기록이 만료돼도 이전 worker를 차단한다.
+        return (self.deletion_fence.get(transaction=tx, timeout=3).to_dict() or {}).get("cutoff")
 
     def _fail(self, tx, ref, record, now, code, retryable):
         entries = usage.read_usage(tx, self.user, record.get("usagePeriods", []))
@@ -227,6 +239,14 @@ class CoachingStore:
                     and record.get("leaseToken") == token
                 ):
                     tx.delete(ref)
+                return cancelled_error()
+            cutoff = self._deletion_cutoff(tx)
+            if cutoff and record["createdAt"] <= cutoff:
+                # 삭제 조회에서 빠진 지연 커밋도 완료 저장 직전에 회수한다.
+                # 현재 worker가 취소를 확인했으므로 원문·tombstone을 남길 필요가 없다.
+                entries = usage.read_usage(tx, self.user, record.get("usagePeriods", []))
+                usage.settle(tx, entries, now)
+                tx.delete(ref)
                 return cancelled_error()
             # 새 동의가 철회를 덮었더라도 철회 이전에 시작된 worker의 결과는 폐기한다.
             revoked_at = (account.get("aiConsent") or {}).get("revokedAt")
@@ -530,10 +550,16 @@ class CoachingStore:
             # AI 동의는 요구하지 않는다. 철회 후에도 사용자 기록을 삭제할 수 있어야 한다.
             self._ensure_not_deleting(tx)
             previous = op.get(transaction=tx, timeout=3).to_dict()
+            current_cutoff = self._deletion_cutoff(tx)
+            cutoff = previous["cutoff"] if previous else datetime.now(UTC)
+            if current_cutoff is None or cutoff > current_cutoff:
+                # 선점·완료가 읽는 문서를 같은 트랜잭션에서 갱신해 지연 커밋과 충돌시킨다.
+                # 이전 삭제 키의 재생은 최신 기준을 되돌리거나 현재 시각으로 넓히지 않는다.
+                tx.set(self.deletion_fence, {"cutoff": cutoff})
             if previous:
                 return previous
             now = datetime.now(UTC)
-            data = {"cutoff": now, "completed": False, "retentionExpiresAt": now + RETENTION}
+            data = {"cutoff": cutoff, "completed": False, "retentionExpiresAt": now + RETENTION}
             tx.set(op, data)
             return data
 
