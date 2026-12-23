@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.dependencies import current_user, request_id, request_id_value
 from app.api.error_responses import ErrorResponse
 from app.coaching.agents import graph
-from app.coaching.agents.guardrails import allowed_input
+from app.coaching.agents.guardrails import CRISIS_MESSAGE, allowed_input, crisis_input
 from app.coaching.contracts import (
     AdviceRequest,
     AdviceResponse,
@@ -77,14 +77,20 @@ def consent(body: ConsentRequest, uid: UserId, key: RequestId) -> dict:
         ),
         422: error_docs(
             f"{_HEADER_ERROR} / INVALID_INPUT · 입력 형식 오류 / "
-            "GUARDRAIL_BLOCKED · 지원하지 않는 질문"
+            "GUARDRAIL_BLOCKED · 지원하지 않는 질문 또는 위험 질문의 안전 안내"
         ),
         429: error_docs("RATE_LIMITED / QUOTA_EXCEEDED · Retry-After 확인"),
         504: error_docs("PROVIDER_TIMEOUT / PROCESSING_TIMEOUT · 처리 시간 초과"),
     },
 )
 async def advice(body: AdviceRequest, uid: UserId, key: RequestId) -> AdviceResponse:
-    """adviceType으로 코칭·결정 회고·소비 인사이트·추천 질문을 선택합니다."""
+    """adviceType으로 코칭·결정 회고·소비 인사이트·추천 질문을 선택합니다.
+
+    외부 AI의 공용 비용 예산이 소진되면 사용량을 차감하지 않는 규칙 응답을 제공합니다.
+    """
+    # 기존 오류 envelope를 유지하되 위험 질문에는 구매 입력 수정 문구 대신 안전 안내를 준다.
+    if crisis_input(body.userMessage):
+        raise ApiError(422, "GUARDRAIL_BLOCKED", CRISIS_MESSAGE)
     if not allowed_input(body.userMessage):
         raise ApiError(422, "GUARDRAIL_BLOCKED", "구매를 고민하는 내용만 입력해 주세요.")
 
@@ -155,6 +161,7 @@ def feedback(body: FeedbackRequest, uid: UserId, key: RequestId) -> FeedbackResp
     response_description="삭제 완료",
     responses={
         **_COMMON_ERRORS,
+        403: error_docs("FORBIDDEN · 탈퇴 처리 중인 계정"),
         404: error_docs("NOT_FOUND · 내 답변 ID 확인"),
         409: error_docs("IDEMPOTENCY_CONFLICT · 같은 삭제 요청 ID에 다른 답변 ID"),
         422: error_docs(_HEADER_ERROR),
@@ -183,6 +190,7 @@ def delete_advice(
     response_description="전체 삭제 완료",
     responses={
         **_COMMON_ERRORS,
+        403: error_docs("FORBIDDEN · 탈퇴 처리 중인 계정"),
         207: error_docs("DELETE_PARTIAL_FAILURE · 같은 X-Request-Id로 재시도"),
         422: error_docs(_HEADER_ERROR),
     },

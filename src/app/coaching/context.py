@@ -3,8 +3,9 @@
 import json
 from collections import Counter
 from datetime import datetime, timedelta
+from unicodedata import normalize
 
-from app.coaching.agents.guardrails import allowed_input, mask_private
+from app.coaching.agents.guardrails import allowed_context, allowed_input, mask_private
 from app.coaching.contracts import AdviceRequest
 from app.coaching.items import purchase_state, won_amount
 from app.core.errors import ApiError
@@ -24,17 +25,18 @@ def item_context(item: dict) -> dict:
     context = {}
     for key, limit in (("name", 120), ("category", 100), ("reason", 1000)):
         if isinstance(item.get(key), str):
-            value = item[key][:limit]
-            if not allowed_input(value):
+            value = normalize("NFC", item[key].strip())
+            if not allowed_context(value):
                 raise ApiError(422, "GUARDRAIL_BLOCKED", "구매를 고민하는 내용만 입력해 주세요.")
-            context[key] = mask_private(value)
+            # 절단 전에 마스킹해 길이 경계에서 잘린 개인정보 조각도 외부로 보내지 않는다.
+            context[key] = mask_private(value)[:limit]
     price = won_amount(item.get("price"))
     if price is not None:
         context["price"] = price
     return context
 
 
-def decision_context(item: dict) -> str:
+def decision_context(item: dict, *, skip_unsafe: bool = False) -> str:
     """결정 사유와 보완 목록을 검증·마스킹해 기존 reason 맥락에 포함한다."""
     parts = []
     for key in ("decisionReason", "buyReasons", "resistReasons"):
@@ -42,10 +44,13 @@ def decision_context(item: dict) -> str:
         values = value[:5] if isinstance(value, list) else [value]
         for text in values:
             if isinstance(text, str) and text.strip():
-                text = text.strip()[:200]
-                if not allowed_input(text):
+                text = normalize("NFC", text.strip())
+                if not allowed_context(text):
+                    if skip_unsafe:
+                        # 과거 한 문구 때문에 현재 인사이트 전체가 실패하지 않게 한다.
+                        continue
                     raise ApiError(422, "GUARDRAIL_BLOCKED", "구매에 관한 내용을 입력해 주세요.")
-                parts.append(f"{key}={mask_private(text)}")
+                parts.append(f"{key}={mask_private(text)[:200]}")
     return "\n".join(parts)
 
 
@@ -106,7 +111,7 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
                 if price is not None:
                     amounts[decision] += price
                 if len(decision_reasons) < 5:
-                    reason = decision_context(record)
+                    reason = decision_context(record, skip_unsafe=True)
                     if reason:
                         decision_reasons.append(reason)
             ends = expiry(record)
@@ -114,11 +119,13 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
             if waiting and price is not None:
                 amounts["waiting"] += price
             category = record.get("category")
-            if isinstance(category, str) and allowed_input(category):
-                category = mask_private(category[:100])
-                categories[category] += 1
-                if waiting:
-                    waiting_categories[category] += 1
+            if isinstance(category, str):
+                category = normalize("NFC", category.strip())
+                if category and allowed_context(category):
+                    category = mask_private(category)[:100]
+                    categories[category] += 1
+                    if waiting:
+                        waiting_categories[category] += 1
         summary = {
             "sampleSize": len(records),
             "limit": HISTORY_LIMIT,
@@ -145,8 +152,10 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
                 }:
                     continue
                 for question in (data.get("advice") or {}).get("questions", [])[:5]:
-                    if isinstance(question, str) and allowed_input(question):
-                        questions.append(mask_private(question[:200]))
+                    if isinstance(question, str):
+                        question = normalize("NFC", question.strip())
+                        if question and allowed_input(question):
+                            questions.append(mask_private(question)[:200])
                 if len(questions) >= 5:
                     break
             summary["recentQuestions"] = questions[:5]

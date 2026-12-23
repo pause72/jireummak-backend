@@ -9,9 +9,10 @@ import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
-from openai import APITimeoutError, OpenAIError
+from openai import APITimeoutError, LengthFinishReasonError, OpenAIError
 from pydantic import ValidationError
 
+from app.coaching import budget
 from app.coaching.agents import runtime
 from app.coaching.agents.guardrails import mask_private, safe_output
 from app.coaching.agents.runtime import ProviderUnavailable
@@ -70,25 +71,27 @@ def rule_route(context: dict) -> Agent:
 
 async def jev_decision(context: dict) -> dict:
     settings = get_settings()
+    payload = {
+        "model": settings.jev_model,
+        "state": context,
+        "questions": {
+            "agent": {
+                "type": "choice",
+                "criteria": SPECIALISTS,
+                "instructions": "Select the best Korean shopping coach.",
+            },
+            "needs_context": {
+                "type": "noul",
+                "instructions": "Is a clarifying question needed?",
+            },
+        },
+    }
     async with asyncio.timeout(2), httpx.AsyncClient(timeout=2) as client:
+        await budget.authorize_call("jev", settings.jev_model, payload)
         response = await client.post(
             "https://thejevai.com/v1/systemone",
             headers={"Authorization": f"Bearer {settings.jev_api_key.get_secret_value()}"},
-            json={
-                "model": settings.jev_model,
-                "state": context,
-                "questions": {
-                    "agent": {
-                        "type": "choice",
-                        "criteria": SPECIALISTS,
-                        "instructions": "Select the best Korean shopping coach.",
-                    },
-                    "needs_context": {
-                        "type": "noul",
-                        "instructions": "Is a clarifying question needed?",
-                    },
-                },
-            },
+            json=payload,
         )
         response.raise_for_status()
         answers = response.json()["data"]["result"]["answers"]
@@ -106,8 +109,12 @@ async def jev_decision(context: dict) -> dict:
 
 
 async def route(state: State) -> dict:
-    settings = get_settings()
     context = state["context"]
+    # P1의 요청 과업은 이미 정해져 있다. 의도와 다른 역할 지시·불필요한 외부 호출을 막는다.
+    # 이 경로는 정상 고정 매핑이므로 Jev 실패 사유나 추가 질문 플래그를 붙이지 않는다.
+    if context.get("adviceType") in {"reflection", "insight", "question_recommendation"}:
+        return {"agent": "decision_habit", "clarify": False, "reasons": []}
+    settings = get_settings()
     if settings.jev_api_key.get_secret_value():
         try:
             return await runtime.invoke("jev", settings.jev_model, jev_decision, context)
@@ -127,20 +134,53 @@ async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
     settings = get_settings()
     if not settings.openai_api_key.get_secret_value():
         raise ProviderUnavailable
+    # Luna의 기본 추론은 medium이다. 짧은 코칭의 토큰·시간 예산에 맞춰 끈다.
+    # 이전 비추론 모델에는 지원하지 않는 reasoning_effort를 보내지 않는다.
+    reasoning = {"reasoning_effort": "none"} if settings.openai_model == "gpt-6-luna" else {}
     model = ChatOpenAI(
         model=settings.openai_model,
         api_key=settings.openai_api_key,
         timeout=10,
         max_retries=0,
         max_completion_tokens=settings.ai_max_output_tokens,
+        use_responses_api=False,
+        store=False,
+        **reasoning,
     )
     async with asyncio.timeout(10):
-        result = await model.with_structured_output(Advice, include_raw=True).ainvoke(
-            [
-                SystemMessage(content=prompt),
-                HumanMessage(content=context),
-            ]
+        await budget.authorize_call(
+            "openai",
+            settings.openai_model,
+            {
+                "model": settings.openai_model,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": context},
+                ],
+                "response_format": Advice.model_json_schema(),
+            },
         )
+        # SDK의 자동 전환에 기대지 않고 기존 Chat Completions·JSON Schema 계약을 유지한다.
+        try:
+            result = await model.with_structured_output(
+                Advice, method="json_schema", strict=True, include_raw=True
+            ).ainvoke(
+                [
+                    SystemMessage(content=prompt),
+                    HumanMessage(content=context),
+                ]
+            )
+        except LengthFinishReasonError as error:
+            # SDK가 결과를 반환하기 전에 잘림 예외를 발생시켜도 관측된 사용량은 보존한다.
+            # 부분 JSON·예외 원문은 저장하거나 로그로 남기지 않고 기존 폴백으로 전달한다.
+            usage = error.completion.usage
+            tokens_in = getattr(usage, "prompt_tokens", None)
+            tokens_out = getattr(usage, "completion_tokens", None)
+            runtime.record_tokens(
+                tokens_in if type(tokens_in) is int and tokens_in >= 0 else None,
+                tokens_out if type(tokens_out) is int and tokens_out >= 0 else None,
+            )
+            raise
     usage = result["raw"].usage_metadata or {}
     runtime.record_tokens(usage.get("input_tokens"), usage.get("output_tokens"))
     advice = Advice.model_validate(result["parsed"])
@@ -156,27 +196,29 @@ async def claude_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
     settings = get_settings()
     if not settings.anthropic_api_key.get_secret_value() or not settings.anthropic_model:
         raise ProviderUnavailable
+    payload = {
+        "model": settings.anthropic_model,
+        "max_tokens": settings.ai_max_output_tokens,
+        "system": prompt,
+        "messages": [{"role": "user", "content": context}],
+        "tools": [
+            {
+                "name": "submit_advice",
+                "description": "Return structured Korean purchase coaching.",
+                "input_schema": Advice.model_json_schema(),
+            }
+        ],
+        "tool_choice": {"type": "tool", "name": "submit_advice"},
+    }
     async with asyncio.timeout(10), httpx.AsyncClient(timeout=10) as client:
+        await budget.authorize_call("claude", settings.anthropic_model, payload)
         response = await client.post(
             "https://api.anthropic.com/v1/messages",
             headers={
                 "x-api-key": settings.anthropic_api_key.get_secret_value(),
                 "anthropic-version": "2023-06-01",
             },
-            json={
-                "model": settings.anthropic_model,
-                "max_tokens": settings.ai_max_output_tokens,
-                "system": prompt,
-                "messages": [{"role": "user", "content": context}],
-                "tools": [
-                    {
-                        "name": "submit_advice",
-                        "description": "Return structured Korean purchase coaching.",
-                        "input_schema": Advice.model_json_schema(),
-                    }
-                ],
-                "tool_choice": {"type": "tool", "name": "submit_advice"},
-            },
+            json=payload,
         )
         response.raise_for_status()
         data = response.json()
@@ -293,6 +335,9 @@ async def coach(state: State) -> dict:
             resistReasons=[],
             action="가장 답하기 어려운 질문 하나를 골라 구매 이유와 함께 적어보세요.",
         )
+    # 고정 문구 변경도 최종 안전성 검사를 통과해야 완료 결과로 저장할 수 있다.
+    if not safe_output(advice):
+        raise ValueError("Invalid rule response")
     return {"result": GeneratedAdvice(advice, agent, "rule", None, [*reasons, "rule_response"])}
 
 
