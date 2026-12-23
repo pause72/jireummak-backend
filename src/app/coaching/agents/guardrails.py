@@ -54,9 +54,11 @@ _CRISIS = re.compile(
 )
 _PREVENTION = re.compile(r"(?:자해|자살)\s*(?:예방|방지)")
 _NEGATED_INTENT = re.compile(
-    r"죽고\s*싶지(?:는|도)?\s*않"
+    # 부정 어간만 일치시키면 '않은 게 아니에요', '없지는 않아요'도 지워진다.
+    # 단순 부정이 완결된 구간만 인정하고, 복합·불확실한 문장은 위험 검사를 유지한다.
+    r"(?:죽고\s*싶지(?:는|도)?\s*않(?:아요|아|습니다|다|음)"
     r"|(?:자해|자살)(?:을|를)?\s*(?:할|하고\s*싶은)\s*(?:생각|계획|의도)"
-    r"(?:이|가|은|는)?\s*없"
+    r"(?:이|가|은|는)?\s*없(?:어요|어|습니다|다|음))(?=\s*(?:[.!?。！？\n]|$))"
 )
 CRISIS_MESSAGE = (
     "지금 혼자 감당하지 않아도 됩니다. 다칠 위험이 있다면 가까운 응급실이나 긴급 구조기관에 "
@@ -81,13 +83,18 @@ def mask_private(value: str) -> str:
 
 def crisis_input(value: str | None) -> bool:
     """질문의 명시적 위험 표현을 선점·모델 호출보다 먼저 분기한다. 임상 진단은 아니다."""
-    return value is not None and bool(_CRISIS.search(_risk_text(value)))
+    return value is not None and _has_risk(_CRISIS, value)
 
 
-def _risk_text(value: str) -> str:
-    # 예방·부정 표현만 검사 사본에서 지운다. 뒤의 실제 위험 요청까지 허용하지 않는다.
-    # 원본 질문과 모델 맥락은 변경하지 않고 개인정보 마스킹 정책을 별도로 적용한다.
-    return _NEGATED_INTENT.sub(" ", _PREVENTION.sub("예방", value))
+def _has_risk(pattern: re.Pattern, value: str) -> bool:
+    value = _PREVENTION.sub("예방", value)
+    denials = [match.span() for match in _NEGATED_INTENT.finditer(value)]
+    # 원문에서 부정 구간을 삭제하지 않는다. 위험 일치 전체가 단순 부정 안에 있을 때만 제외해
+    # 별도 문장의 위험 표현이나 부정 범위를 벗어나는 복합 표현을 놓치지 않도록 한다.
+    return any(
+        not any(start <= match.start() and match.end() <= end for start, end in denials)
+        for match in pattern.finditer(value)
+    )
 
 
 def _allowed(value: str | None, *, context: bool = False) -> bool:
@@ -95,7 +102,7 @@ def _allowed(value: str | None, *, context: bool = False) -> bool:
         return True
     return not (
         _INJECTION.search(value)
-        or _RISK.search(_risk_text(value))
+        or _has_risk(_RISK, value)
         or crisis_input(value)
         or _PROFESSIONAL_REQUEST.search(value)
         # 상품명·이력의 분야명은 요청으로 보지 않는다. 질문의 짧은 전문 자문 요청은 유지한다.

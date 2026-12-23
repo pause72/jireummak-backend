@@ -161,6 +161,7 @@ def feedback(body: FeedbackRequest, uid: UserId, key: RequestId) -> FeedbackResp
     response_description="삭제 완료",
     responses={
         **_COMMON_ERRORS,
+        403: error_docs("FORBIDDEN · 탈퇴 처리 중인 계정"),
         404: error_docs("NOT_FOUND · 내 답변 ID 확인"),
         409: error_docs("IDEMPOTENCY_CONFLICT · 같은 삭제 요청 ID에 다른 답변 ID"),
         422: error_docs(_HEADER_ERROR),
@@ -189,6 +190,7 @@ def delete_advice(
     response_description="전체 삭제 완료",
     responses={
         **_COMMON_ERRORS,
+        403: error_docs("FORBIDDEN · 탈퇴 처리 중인 계정"),
         207: error_docs("DELETE_PARTIAL_FAILURE · 같은 X-Request-Id로 재시도"),
         422: error_docs(_HEADER_ERROR),
     },

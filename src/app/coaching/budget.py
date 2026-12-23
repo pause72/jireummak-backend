@@ -6,6 +6,7 @@
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
@@ -31,7 +32,7 @@ def micros(value: float | Decimal) -> int:
     return int((Decimal(str(value)) * MICROS_PER_USD).to_integral_value(rounding=ROUND_CEILING))
 
 
-def limit_micros(value: float) -> int:
+def limit_micros(value: float | Decimal) -> int:
     # 한도는 내림해 마이크로달러보다 작은 소수 때문에 설정 금액을 초과하지 않는다.
     return int((Decimal(str(value)) * MICROS_PER_USD).to_integral_value(rounding=ROUND_FLOOR))
 
@@ -70,27 +71,74 @@ class ServiceBudget:
             ref = self.db.collection("aiServiceBudgets").document(period)
             previous = ref.get(transaction=tx, timeout=3).to_dict() or {}
             allocated = previous.get("allocatedMicros", 0)
-            if allocated + amount > limit:
-                raise runtime.ProviderUnavailable("budget_exhausted")
-            tx.set(
-                ref,
-                {
+            stored_limit = previous.get("limitMicros", limit)
+            # 롤링 배포의 구버전·큰 환경 설정이 이미 낮춘 중앙 한도를 올릴 수 없게 한다.
+            # 증액은 예상 현재 한도를 확인하는 관리자 change_limit()에서만 수행한다.
+            effective_limit = min(stored_limit, limit)
+            tightened = effective_limit < stored_limit
+            allowed = allocated + amount <= effective_limit
+            if allowed or not previous or tightened:
+                data = {
                     "periodId": period,
                     "timezone": "Asia/Seoul",
                     "currency": "USD",
-                    "limitMicros": limit,
-                    "allocatedMicros": allocated + amount,
-                    "callCount": previous.get("callCount", 0) + 1,
+                    "limitMicros": effective_limit,
+                    "limitRevision": previous.get("limitRevision", 1) + int(tightened),
+                    "allocatedMicros": allocated + (amount if allowed else 0),
+                    "callCount": previous.get("callCount", 0) + int(allowed),
                     "updatedAt": now,
                     "resetAt": reset_at,
                     "retentionExpiresAt": retention_end(reset_at),
+                }
+                if tightened or not previous:
+                    data["limitUpdatedAt"] = now
+                    data["limitUpdateSource"] = "worker_tightening" if tightened else "initial"
+                tx.set(ref, data, merge=True)
+            check_deadline()
+            return period, allowed
+
+        period, allowed = self._transaction(consume)
+        if not allowed:
+            # 콜백 안에서 예외를 던지면 함께 수행한 한도 축소도 롤백된다.
+            # 한도 축소를 먼저 커밋한 뒤 제공자 생략으로 전달한다. 실패 호출은 누계에 더하지 않는다.
+            raise runtime.ProviderUnavailable("budget_exhausted")
+        return period
+
+    def change_limit(self, period: str, *, expected_limit: int, new_limit: int) -> None:
+        """관리자 전용 CAS 변경. 배정액·호출 수는 유지하며 호출 승인 경로와 분리한다."""
+        if (
+            not re.fullmatch(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", period)
+            or type(expected_limit) is not int
+            or type(new_limit) is not int
+            or expected_limit < 1
+            or new_limit < 1
+        ):
+            raise ValueError("올바른 월과 양수 마이크로달러 한도가 필요합니다.")
+        ref = self.db.collection("aiServiceBudgets").document(period)
+
+        def change(tx):
+            previous = ref.get(transaction=tx, timeout=3).to_dict()
+            if previous is None:
+                raise ValueError("초기화된 월간 예산 원장이 없습니다.")
+            if previous["limitMicros"] != expected_limit:
+                raise ValueError("현재 중앙 한도가 예상 값과 다릅니다. 다시 확인해 주세요.")
+            now = datetime.now(UTC)
+            tx.update(
+                ref,
+                {
+                    "limitMicros": new_limit,
+                    "limitRevision": previous.get("limitRevision", 1) + 1,
+                    "limitUpdatedAt": now,
+                    "limitUpdateSource": "admin",
+                    "updatedAt": now,
                 },
             )
-            check_deadline()
-            return period
 
+        self._transaction(change)
+
+    def _transaction(self, callback):
         try:
-            return firestore.transactional(consume)(self.db.transaction(max_attempts=3))
+            return firestore.transactional(callback)(self.db.transaction(max_attempts=3))
         except ValueError as error:
             if not isinstance(error.__cause__, Aborted):
                 raise

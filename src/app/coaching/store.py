@@ -471,6 +471,7 @@ class CoachingStore:
 
         def delete_or_cancel(tx):
             if op is not None:
+                self._ensure_not_deleting(tx)
                 previous = op.get(transaction=tx, timeout=3).to_dict()
                 if previous:
                     if previous["adviceId"] != target_id:
@@ -510,10 +511,24 @@ class CoachingStore:
 
         self.transaction(delete_or_cancel)
 
+    def _ensure_not_deleting(self, tx) -> None:
+        """이미 인증된 요청도 탈퇴 후 사용자 하위 운영 문서를 다시 만들 수 없게 한다."""
+        account = self.user.get(transaction=tx, timeout=3).to_dict() or {}
+        deletion = (
+            self.db.collection("accountDeletionJobs")
+            .document(self.user.id)
+            .get(transaction=tx, timeout=3)
+        )
+        if account.get("deletionPending") or deletion.exists:
+            raise ApiError(403, "FORBIDDEN", "탈퇴 처리 중인 계정입니다.")
+
     def clear_data(self, request_id: str) -> None:
         op = self.operations.document(f"delete-{request_id}")
 
         def prepare(tx):
+            # 부모와 탈퇴 작업을 같은 읽기 집합에 넣어 탈퇴 시작과 커밋 사이의 경쟁도 검증한다.
+            # AI 동의는 요구하지 않는다. 철회 후에도 사용자 기록을 삭제할 수 있어야 한다.
+            self._ensure_not_deleting(tx)
             previous = op.get(transaction=tx, timeout=3).to_dict()
             if previous:
                 return previous
@@ -571,4 +586,16 @@ class CoachingStore:
             error.failed_count = failed
             error.failed_count_exact = count_exact
             raise error
-        op.update({"completed": True}, timeout=3)
+
+        def complete_deletion(tx):
+            self._ensure_not_deleting(tx)
+            if not op.get(transaction=tx, timeout=3).exists:
+                raise ApiError(
+                    503,
+                    "STORAGE_UNAVAILABLE",
+                    "삭제 작업 상태를 확인할 수 없습니다.",
+                    retryable=True,
+                )
+            tx.update(op, {"completed": True})
+
+        self.transaction(complete_deletion)
