@@ -38,6 +38,10 @@ TASKS = {
 }
 
 
+class OpenAIResponseInvalid(ValueError):
+    """SDK가 HTTP 응답을 구조화된 결과로 해석하지 못한 경우. 원문은 기록하지 않는다."""
+
+
 @dataclass(frozen=True)
 class GeneratedAdvice:
     advice: Advice
@@ -181,6 +185,11 @@ async def openai_advice(prompt: str, context: str) -> tuple[Advice, str, int | N
                 tokens_out if type(tokens_out) is int and tokens_out >= 0 else None,
             )
             raise
+        except (json.JSONDecodeError, IndexError) as error:
+            # HTTP 200이어도 JSON 본문이 깨졌거나 choices가 비어 있으면 SDK 내부에서
+            # 이 예외가 발생할 수 있다. 외부 응답 파싱 범위에서만 정규화해 폴백한다.
+            # ProviderUnavailable로 바꾸면 실제 호출이 skipped로 집계되므로 별도 오류를 쓴다.
+            raise OpenAIResponseInvalid("Invalid OpenAI response") from error
     usage = result["raw"].usage_metadata or {}
     runtime.record_tokens(usage.get("input_tokens"), usage.get("output_tokens"))
     advice = Advice.model_validate(result["parsed"])
@@ -264,7 +273,7 @@ async def coach(state: State) -> dict:
         reasons.append("output_guardrail_failed")
     except (TimeoutError, APITimeoutError):
         reasons.append("openai_timeout")
-    except ValidationError:
+    except (ValidationError, OpenAIResponseInvalid):
         reasons.append("openai_schema_invalid")
     except (OpenAIError, ProviderUnavailable, KeyError, TypeError, AttributeError):
         reasons.append("openai_unavailable")
