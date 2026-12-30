@@ -11,6 +11,20 @@ from app.coaching.items import purchase_state, won_amount
 from app.core.errors import ApiError
 
 HISTORY_LIMIT = 100
+# 외부 전송 길이와 별개인 저장 문자열의 처리 상한이다. 원문을 먼저 잘라 검사하면
+# 끝의 위험 지시나 개인정보 조각을 놓치므로 초과 값은 거절하거나 이력에서 제외한다.
+MAX_CONTEXT_TEXT_CHARS = 16_384
+
+
+def _context_text(value: str, *, skip_oversized: bool = False) -> str | None:
+    # trim·NFC에도 비용이 들므로 원본 문자 수를 먼저 확인한다. 오류에 원문은 넣지 않는다.
+    if len(value) > MAX_CONTEXT_TEXT_CHARS:
+        if skip_oversized:
+            return None
+        raise ApiError(
+            422, "INVALID_INPUT", "구매 항목의 텍스트가 너무 깁니다. 내용을 줄여 주세요."
+        )
+    return normalize("NFC", value.strip())
 
 
 def expiry(data: dict) -> datetime | None:
@@ -25,7 +39,7 @@ def item_context(item: dict) -> dict:
     context = {}
     for key, limit in (("name", 120), ("category", 100), ("reason", 1000)):
         if isinstance(item.get(key), str):
-            value = normalize("NFC", item[key].strip())
+            value = _context_text(item[key])
             if not allowed_context(value):
                 raise ApiError(422, "GUARDRAIL_BLOCKED", "구매를 고민하는 내용만 입력해 주세요.")
             # 절단 전에 마스킹해 길이 경계에서 잘린 개인정보 조각도 외부로 보내지 않는다.
@@ -43,8 +57,10 @@ def decision_context(item: dict, *, skip_unsafe: bool = False) -> str:
         value = item.get(key)
         values = value[:5] if isinstance(value, list) else [value]
         for text in values:
-            if isinstance(text, str) and text.strip():
-                text = normalize("NFC", text.strip())
+            if isinstance(text, str):
+                text = _context_text(text, skip_oversized=skip_unsafe)
+                if not text:
+                    continue
                 if not allowed_context(text):
                     if skip_unsafe:
                         # 과거 한 문구 때문에 현재 인사이트 전체가 실패하지 않게 한다.
@@ -120,7 +136,7 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
                 amounts["waiting"] += price
             category = record.get("category")
             if isinstance(category, str):
-                category = normalize("NFC", category.strip())
+                category = _context_text(category, skip_oversized=True)
                 if category and allowed_context(category):
                     category = mask_private(category)[:100]
                     categories[category] += 1
@@ -153,7 +169,7 @@ def active_context(user, tx, request: AdviceRequest, now: datetime) -> dict:
                     continue
                 for question in (data.get("advice") or {}).get("questions", [])[:5]:
                     if isinstance(question, str):
-                        question = normalize("NFC", question.strip())
+                        question = _context_text(question, skip_oversized=True)
                         if question and allowed_input(question):
                             questions.append(mask_private(question)[:200])
                 if len(questions) >= 5:
