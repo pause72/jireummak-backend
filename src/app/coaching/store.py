@@ -26,6 +26,7 @@ from app.coaching.contracts import (
 from app.core.config import get_settings
 from app.core.deadline import check_deadline
 from app.core.errors import ApiError, consent_required
+from app.core.privacy import mask_private
 from app.infrastructure.firebase import firestore_client
 
 logger = logging.getLogger(__name__)
@@ -455,7 +456,7 @@ class CoachingStore:
                 "retentionExpiresAt": now + RETENTION,
             }
             if body.comment is not None:
-                fields["comment"] = body.comment
+                fields["comment"] = mask_private(body.comment)
             tx.set(feedback_ref, fields)
             # 이전 요청 재생에 필요한 해시와 결과만 비공개 운영 문서에 남긴다.
             tx.set(

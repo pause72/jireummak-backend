@@ -7,8 +7,9 @@ from google.api_core.exceptions import GoogleAPIError
 from google.auth.exceptions import GoogleAuthError
 from pydantic import BaseModel, Field
 
+from app.api.body_limit import RequestBodyLimitMiddleware
 from app.api.dependencies import request_id_value
-from app.api.error_responses import error_response
+from app.api.error_responses import ErrorResponse, error_response
 from app.api.middleware import RequestSafetyMiddleware
 from app.api.profiles import router as profile_router
 from app.api.routes import router
@@ -19,6 +20,12 @@ logging.basicConfig(level=logging.INFO)
 app = FastAPI(
     title="지름막 AI 백엔드",
     version="0.1.0",
+    responses={
+        413: {
+            "model": ErrorResponse,
+            "description": "PAYLOAD_TOO_LARGE · HTTP 본문 크기 상한 초과 (기본 64KiB)",
+        }
+    },
     description=(
         "구매 보류 항목에 대한 AI 코칭 API입니다.\n\n"
         "**테스트 순서**: `GET /health` → **Authorize** → AI 사용 동의 → 코칭 요청. "
@@ -32,6 +39,7 @@ app = FastAPI(
 )
 app.include_router(router)
 app.include_router(profile_router)
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(RequestSafetyMiddleware)
 logger = logging.getLogger(__name__)
 

@@ -194,6 +194,7 @@ jireummak-backend/
 │   │   ├── routes.py              # 동의·코칭·피드백·삭제 API
 │   │   ├── dependencies.py        # Firebase 인증과 X-Request-Id 검증
 │   │   ├── middleware.py          # 공통 오류 처리와 코칭 요청 전체 마감
+│   │   ├── body_limit.py          # 실제 HTTP 본문 바이트 상한·파싱 전 거절
 │   │   ├── profiles.py            # 인증된 닉네임 관리 API
 │   │   └── error_responses.py     # 공통 HTTP 오류 형식
 │   ├── coaching/
@@ -207,7 +208,7 @@ jireummak-backend/
 │   │       ├── graph.py           # Jev 라우팅 및 OpenAI → Claude → 규칙 응답
 │   │       ├── runtime.py         # 제공자별 장애 차단과 호출·토큰·비용 계측
 │   │       └── guardrails.py      # 개인정보 마스킹과 입력·출력 검증
-│   ├── core/                      # 환경 설정·공통 오류·요청 마감 상태(deadline.py)
+│   ├── core/                      # 환경 설정·공통 오류·요청 마감·공유 개인정보 마스킹(privacy.py)
 │   ├── infrastructure/            # Firebase Admin·Firestore 클라이언트 연결
 │   ├── profiles/                  # 닉네임 입력 검증·프로필 변경 트랜잭션
 │   ├── jobs/
@@ -215,6 +216,7 @@ jireummak-backend/
 │   │   └── maintenance.py         # 보류 항목과 AI 처리 기한 만료 정리
 │   └── maintenance.py             # 기존 배치 실행 명령의 진입점
 ├── tests/                         # 단위·에뮬레이터 통합 테스트
+├── docs/api-request-safety.md     # 본문 크기·413 오류·추가 개인정보 처리 계약
 ├── deploy/                        # Cloud Run 스크립트·Firestore 규칙·인덱스
 ├── firebase.json                  # 백엔드 로컬 Firebase 에뮬레이터 설정
 ├── .env.example                   # 환경 변수 예시
@@ -246,6 +248,7 @@ Copy-Item .env.example .env
 | 변수 | 설명 | 기본값 |
 |---|---|---|
 | `APP_ENV` | 실행 환경 이름 | `local` |
+| `API_MAX_BODY_BYTES` | 실제 HTTP 본문 상한. 32KiB~1MiB 설정 가능 | `65536` (64KiB) |
 | `FIREBASE_PROJECT_ID` | Firebase 프로젝트 ID | `jireummak` |
 | `OPENAI_API_KEY` | OpenAI API 키 | 빈 값 |
 | `OPENAI_MODEL` | 기본 코칭 모델 | `gpt-6-luna` |
@@ -272,7 +275,7 @@ Luna는 Chat Completions와 Structured Outputs를 지원합니다. 현재 단일
 
 거절·토큰 한도에 따른 잘린 응답·스키마 오류·출력 가드레일 실패·HTTP 오류·타임아웃은 기존 Claude → 규칙 응답 폴백으로 처리합니다. OpenAI 오류만으로 사용자에게 잘린 JSON을 반환하거나 사용량을 성공 차감하지 않습니다. 제공자 토큰과 비용은 실제로 관측한 값만 기록합니다.
 
-잠금 파일의 LangChain·OpenAI SDK를 그대로 사용해 모의 HTTP 전송으로 요청 경로·파라미터·JSON Schema·응답 파싱과 실패 폴백을 검증했습니다. [test_openai_luna.py](tests/test_openai_luna.py)의 16개 테스트는 네 과업, 401·404·429·500, 거절·잘림·스키마 오류·안전성 실패·타임아웃, 토큰·비용과 이전 모델 설정 호환을 확인합니다. 실제 API 키·구매 데이터로 유료 OpenAI 요청은 실행하지 않았으므로 계정의 모델 접근 권한과 실제 답변 품질·지연은 별도 실호출 확인 대상입니다.
+잠금 파일의 LangChain·OpenAI SDK를 그대로 사용해 모의 HTTP 전송으로 요청 경로·파라미터·JSON Schema·응답 파싱과 실패 폴백을 검증했습니다. [test_openai_luna.py](tests/test_openai_luna.py)의 16개 테스트는 네 과업, 401·404·429·500, 거절·잘림·스키마 오류·안전성 실패·타임아웃, 토큰·비용과 이전 모델 설정 호환을 확인합니다. 이후 Swagger 캡처 작업에서는 가상 구매 데이터·로컬 Firebase로 `gpt-6-luna` 유료 코칭 1회를 호출해 HTTP 200·`provider=openai`·`usageCharged=true`와 입력 619·출력 415토큰을 확인했습니다. 이는 해당 코칭 1건의 접근·저장 확인이며 네 과업의 품질·지연이나 Jev·Claude 실호출 검증을 의미하지 않습니다. 이번 개인정보·본문 제한 회귀 검증은 외부 AI를 모의 응답으로 대체합니다.
 
 로컬에서 개발용 Firebase를 연결하려면 Flutter와 백엔드에 같은 개발 프로젝트 ID를 지정하고 [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc)를 설정하세요. Cloud Run에서는 실행 서비스 계정에 개발 또는 운영 프로젝트의 Firestore 접근 권한을 부여하고 제공자 API 키를 Secret Manager로 주입합니다. `.env`와 인증 키는 커밋하지 않습니다.
 
@@ -347,6 +350,17 @@ Invoke-RestMethod http://127.0.0.1:8000/v1/agent/advice -Method Post `
 `users/{uid}/aiCoaching/{requestId}`입니다.
 
 Flutter는 빌드 설정 `JIREUMMAK_API_BASE_URL`로 API 주소를 지정하고 `JIREUMMAK_AI_POLICY_VERSION`을 백엔드 설정과 맞춥니다. 구매 보류 항목의 ID와 질문을 전송하며, 코칭 이력은 Firestore에서 완료 결과만 읽습니다. Flutter 실행과 화면 테스트는 모바일 저장소의 README에 정리했습니다.
+
+### 요청 크기와 개인정보 처리
+
+[API 보완 계약](docs/api-request-safety.md)은 노션 API v1.8·DB v1.6의 공통 오류·개인정보 최소화 원칙과 가드레일 v0.8의 후속 항목을 구체화합니다. API·Advice·DB 필드와 기존 TTL·동의·사용량·멱등성 계약을 유지합니다.
+
+- **본문 상한:** 모든 HTTP 요청의 원시 본문은 기본 `65,536`바이트까지 허용합니다. `API_MAX_BODY_BYTES`로 32KiB~1MiB에서 조정하며 JSON 공백·이스케이프·UTF-8·모든 chunk를 합산합니다. Content-Length는 조기 거절에만 사용하고 누락·작은 값·잘못된 값이어도 실제 수신량을 검사합니다. 압축 해제 기능은 추가하지 않습니다.
+- **크기 오류:** 상한을 1바이트라도 넘으면 JSON 파싱·인증·저장 전에 공통 envelope의 `413 PAYLOAD_TOO_LARGE`, `retryable: false`를 반환합니다. 유효한 X-Request-Id는 응답에 넣고 잘못되거나 없으면 null입니다. 크기 초과는 401·422보다 먼저 적용되며 AI 기록·예약·사용자 usage·공용 비용을 변경하지 않습니다. 모든 Swagger API에 413 응답을 표시합니다. 기존 질문 2,000자·피드백 500자 등 필드별 제한은 별개입니다.
+- **마스킹 확장:** 기존 이메일·전화번호·긴 숫자열 외에 주민등록번호 형태, 계좌/통장 표시 또는 은행명이 붙은 8~16자리 계좌번호, 한국의 도로명·지번 주소를 `[개인정보]`로 가립니다. 시·도 또는 시·군·구 등 행정구역+도로/지번+번호, ‘주소’ 표시가 있는 짧은 주소와 일부 동·호·층·건물 이름을 인식합니다. 예: `계좌번호 123-45-678901`, `서울 강남구 테헤란로 123 101동 202호`.
+- **오탐 범위:** 일반적인 원 단위 가격, 날짜, `SM-S928N`·`WH-1000XM6`·`SKU1234567890123A` 같은 모델번호는 유지합니다. 주민번호·계좌 형태를 먼저 가린 뒤 명시적인 가격·예산·금액 문맥의 1조 원 이하 정수+원은 가격으로 유지합니다. 숫자만 13~19자리인 모호한 값은 기존처럼 보수적으로 마스킹합니다. 실제 번호의 진위와 모든 주소·계좌 표기를 판별하지는 않으며 지역·주소 표시가 없는 단어는 상품명과의 혼동을 줄이기 위해 주소로 단정하지 않습니다.
+- **적용 위치:** 질문 저장, 상품·이력·최근 질문의 외부 전송 맥락, 피드백 comment 저장 전에 적용합니다. 검사·마스킹은 기존처럼 절단 전에 실행하며 사용자가 직접 저장한 wishItems 원본이나 닉네임은 변경하지 않습니다. 새로운 개인정보를 포함한 모델 출력은 같은 기준으로 탐지해 폐기하고 Claude → 규칙 응답으로 전환합니다. 폐기한 응답의 공용 비용 배정은 유지하고 최종 제공자에 따라 사용자 usage를 정산합니다.
+- **재시도:** 해시는 기존처럼 trim·NFC로 정규화한 원래 입력을 기준으로 계산합니다. 다른 개인정보가 같은 `[개인정보]`로 가려져도 같은 요청 ID에 다른 입력을 보내면 `409 IDEMPOTENCY_CONFLICT`입니다. 개인정보 원문은 응답·운영 로그·운영 재시도 문서에 추가하지 않습니다.
 
 ### 6. AI 답변 피드백 등록
 
@@ -650,6 +664,8 @@ firebase emulators:exec --config firebase.json --only auth,firestore --project d
 | 재리뷰 3: 구버전·동시 호출의 중앙 한도 준수, 거절 시 축소 커밋, 관리자 명령·예상 한도 검증 | `test_review_three_fixes.py`의 예산 관련 테스트 |
 | 출력 링크 대소문자·모든 Advice 필드 차단, 실제 SDK의 출력 거절과 제공자·규칙 폴백 저장 | `test_review_two_fixes.py`의 `test_http_links_*`, `test_sdk_link_*`, `test_link_fallback_*` |
 | 실제 SDK 잘림 예외의 토큰·비용 보존, 사용량 누락·부분 누락·0 구분, 원문 비저장, 공용 예산·응답 재생 | `test_review_two_fixes.py`의 `test_truncated_sdk_*`, `test_actual_sdk_truncation_*` |
+| 추가 개인정보·정상 가격/모델번호 구분, 전 과업의 전송·질문/피드백 저장·원래 입력 멱등성, 출력 폐기·폴백 | `test_privacy_expansion.py` |
+| 본문 바이트·chunk·Content-Length 우회·중단·경계값·원문 미노출, 인증/Firestore 전 거절과 Swagger 413 | `test_body_limit.py` |
 | 전체 삭제·지연 선점 경쟁, 지연 결과 예약 해제, 새 요청 유지, 삭제 키 역전·부분 실패·운영 문서 권한 | `test_deletion_and_pressure.py`의 삭제 관련 테스트 |
 | 모든 Advice 필드의 구매 강요 차단·정상 판단 문구 허용, Claude·규칙 폴백과 저장·사용자 차감·공용 예산 | `test_deletion_and_pressure.py`의 `test_purchase_*`, `test_pressure_output_*` |
 
@@ -677,7 +693,9 @@ API, Firestore 필드, 환경 변수, 실행·테스트·배포 절차를 변경
 - 닉네임 사칭 수정: 새 게시물의 이름을 서버 프로필 및 본인 소유 `nicknames` 인덱스와 대조합니다. 프로필·닉네임 미등록 시 등록 API를 먼저 사용하도록 정하고, 닉네임 변경 후 기존 게시물의 스냅샷·수정·삭제·좋아요 권한을 유지합니다. 기존 게시물 필드 검증 테스트도 정상 등록된 작성자로 실행하도록 보완했습니다.
 - 이전 닉네임 검증: 회귀 테스트 **19개 추가**, 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `360 passed`**, 건너뜀 0개를 확인했습니다. 다른 사용자·미등록 이름 사칭, 미등록·잘못된 프로필, 인덱스 누락·다른 소유자·소유권 손상, 등록 후 작성, 정규화된 이름, 변경·재사용 후 스냅샷과 기존 글 권한을 검증했습니다. Ruff 검사·46개 파일 포맷 검사·`git diff --check` 통과. 에뮬레이터는 종료했으며 Docker 실행·유료 AI 호출·클라우드 배포·운영 Rules 적용은 수행하지 않았습니다.
 - 삭제·강요 출력 2건 수정: 전체 삭제의 서버 전용 기준 시각을 선점·완료 트랜잭션에서 검증해 삭제 후 지연 저장을 차단합니다. 이전 삭제 키·부분 실패·이후 새 요청·usage 보존 정책을 유지합니다. 구매 강요 동의어·명령형을 보완하고 판단 질문·선택권 문구는 허용하며 기존 Claude·규칙 폴백과 사용자 차감·공용 비용 정책을 유지합니다.
-- 최신 검증: 회귀 테스트 **38개 추가**, 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `398 passed`**, 건너뜀 0개를 확인했습니다. 선점 전·맥락 조회 중 삭제, 지연 결과의 예약 해제, 삭제 키 재생·역전·부분 실패·권한, 모든 Advice 필드의 강요 표현과 정상 문구, Claude·규칙 응답의 저장·차감·공용 예산·결과 재생을 검증했습니다. Ruff 검사·47개 파일 포맷 검사·`git diff --check` 통과. 에뮬레이터는 종료했으며 Docker 실행·유료 AI 호출·클라우드 배포·운영 Rules 적용은 수행하지 않았습니다.
+- 이전 삭제·강요 검증: 회귀 테스트 **38개 추가**, 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `398 passed`**, 건너뜀 0개를 확인했습니다. 선점 전·맥락 조회 중 삭제, 지연 결과의 예약 해제, 삭제 키 재생·역전·부분 실패·권한, 모든 Advice 필드의 강요 표현과 정상 문구, Claude·규칙 응답의 저장·차감·공용 예산·결과 재생을 검증했습니다. Ruff 검사·47개 파일 포맷 검사·`git diff --check` 통과. 에뮬레이터는 종료했으며 Docker 실행·유료 AI 호출·클라우드 배포·운영 Rules 적용은 수행하지 않았습니다.
+- 개인정보·본문 제한 반영: 공통 `core/privacy.py`에서 주민번호·문맥이 있는 계좌·한국 주소를 마스킹하고 동일 기준으로 출력을 폐기합니다. 질문·맥락·피드백 저장에 적용하며 기존 전화·카드 탐지와 원래 입력 기준의 멱등성을 유지합니다. `api/body_limit.py`는 실제 수신 바이트를 제한하며 `API_MAX_BODY_BYTES` 기본값은 64KiB입니다. 초과 시 인증·JSON·저장 전에 `413 PAYLOAD_TOO_LARGE`를 반환합니다. 보완 API 계약·Swagger·`.env.example`·테스트 매핑을 함께 갱신했습니다.
+- 최신 검증: 회귀 테스트 **90개 추가**, 로컬 Firebase Auth·Firestore 에뮬레이터에서 **전체 `488 passed`**, 건너뜀 0개를 확인했습니다. 정상 가격·모델번호, 추가 개인정보·기존 전화/카드 탐지, 네 과업의 전송·저장·피드백·멱등성·출력 폴백, 본문 경계값·UTF-8·chunked·Content-Length 우회·연결 중단·원문 미노출·저장 미발생·Swagger 계약을 검증했습니다. Ruff 검사·51개 파일 포맷 검사·`git diff --check` 통과. 에뮬레이터는 종료했으며 이번 구현·회귀 검증에서는 Docker·유료 AI 호출·클라우드 배포·운영 Rules 적용을 수행하지 않았습니다.
 - 독립 전문 Agent·자율 협업·출력 변환·외부 사실 검증·P2 기능은 후속 범위입니다. 이번 작업은 백엔드 코드·테스트·문서만 변경합니다.
 
 백엔드의 `.gitignore`는 가상환경, 실제 환경 변수·인증 파일, 테스트 캐시, 빌드 결과물을 제외합니다.

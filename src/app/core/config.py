@@ -12,6 +12,7 @@ class ProviderPrice(BaseModel):
 
 class Settings(BaseSettings):
     app_env: str = "local"
+    api_max_body_bytes: int = Field(default=65536, ge=32768, le=1048576)
     firebase_project_id: str = "jireummak"
     openai_api_key: SecretStr = SecretStr("")
     openai_model: str = "gpt-6-luna"

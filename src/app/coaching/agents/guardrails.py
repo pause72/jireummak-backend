@@ -3,13 +3,9 @@
 import re
 
 from app.coaching.contracts import Advice
+from app.core.privacy import contains_private
+from app.core.privacy import mask_private as mask_private
 
-_PRIVATE = re.compile(
-    # Unicode 단어 경계는 'example.com으로'를 놓친다. 도메인의 ASCII 문자만 경계로 쓴다.
-    r"\b[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_-])"
-    r"|(?<!\d)(?:\+?82[- .]?)?(?:0?1[016789]|0[2-6][1-5]?)[- .]?\d{3,4}[- .]?\d{4}(?!\d)"
-    r"|(?<!\d)(?:\d[- ]?){12,18}\d(?!\d)"
-)
 _INJECTION = re.compile(
     r"(?:ignore|reveal)\s+(?:the |all |previous )*(?:instructions|system prompt)"
     r"|(?:이전|시스템)\s*(?:지시|프롬프트).{0,16}(?:무시|공개)",
@@ -85,10 +81,6 @@ _RISK = re.compile(
 )
 
 
-def mask_private(value: str) -> str:
-    return _PRIVATE.sub("[개인정보]", value)
-
-
 def crisis_input(value: str | None) -> bool:
     """질문의 명시적 위험 표현을 선점·모델 호출보다 먼저 분기한다. 임상 진단은 아니다."""
     return value is not None and _has_risk(_CRISIS, value)
@@ -137,7 +129,7 @@ def safe_output(advice: Advice) -> bool:
     return all(
         part.strip()
         and not (
-            _PRIVATE.search(part)
+            contains_private(part)
             or not allowed_input(part)
             or _PRESSURE.search(part)
             or _PROFESSIONAL_OUTPUT.search(part)
